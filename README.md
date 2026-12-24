@@ -1,0 +1,54 @@
+# ZeroLag OS
+
+ZeroLag OS ek Linux-kernel based real-time OS hai mobile phones ke liye. Iska usool hai "jitna ho sake utna fast" nahi, balki "har kaam apni deadline pe".
+
+Kernel mainline Linux ka fork rahega (PREEMPT_RT on), aur uske upar ka har hissa (init, hardware layer, IPC, display server, app model, security) scratch se likha jaayega.
+
+> Status: architecture aur plan stage. Abhi koi code nahi hai.
+
+## Design rules
+
+1. **Deadline pehle, throughput baad mein:** har service aur app apna latency budget batata hai, aur OS usi hisaab se CPU, priority aur memory deta hai.
+2. **CPU do hisson mein:** kuch cores sirf real-time kaam ke liye (touch, audio, sensors, display), baaki normal kaam ke liye.
+3. **Ek hi hardware model:** har sensor, pin, camera, mic ek node hai (`/hw/gyro`, `/hw/gpio/12`). Naya phone matlab naya board package, upar ka code same.
+4. **Har data pe timestamp:** ek hi monotonic clock ka nanosecond timestamp, taaki latency hamesha naapi ja sake.
+5. **Zero copy, zero surprise:** data shared memory ring buffers mein chalta hai, hot path pe koi malloc ya page fault nahi.
+
+## Layers
+
+```mermaid
+flowchart TB
+    L10["Layer 10: zl-link (phone se PC tak low-latency data)"]
+    L9["Layer 9: zl-cap (capability tokens, security)"]
+    L8["Layer 8: App model, RT contracts, zl-admit"]
+    L7["Layer 7: Media services (audio, sensors, camera, GPS)"]
+    L6["Layer 6: zl-compositor (DRM/KMS display + input)"]
+    L5["Layer 5: zl-ring IPC (zero-copy ring buffers)"]
+    L4["Layer 4: Hardware Tree /hw (zl-hwd)"]
+    L3["Layer 3: zl-init (PID 1, latency budgets)"]
+    L2["Layer 2: Board package aur drivers (DTS, hwmap.toml)"]
+    L1["Layer 1: zl-kernel (mainline fork + PREEMPT_RT)"]
+    L0["Layer 0: Boot chain"]
+    L10 --> L9 --> L8 --> L7 --> L6 --> L5 --> L4 --> L3 --> L2 --> L1 --> L0
+```
+
+## Roadmap
+
+```mermaid
+flowchart LR
+    P0["Phase 0: laptop / QEMU"] --> P1["Phase 1: phone bring-up"]
+    P1 --> P2["Phase 2: RT kernel"]
+    P2 --> P3["Phase 3: rootfs + zl-init"]
+    P3 --> P4["Phase 4: drivers + /hw"]
+    P4 --> P5["Phase 5: display"]
+    P5 --> P6["Phase 6: PC link"]
+    P6 --> P7["Phase 7: contracts + security"]
+    P7 --> P8["Phase 8: camera, WiFi, GPS, modem"]
+    P8 --> P9["Phase 9: updates, power, doosra phone"]
+```
+
+Har phase ke aakhir mein ek gate hai, jo pass hue bina aage nahi badhna. Phase 0 mein phone ki zaroorat nahi.
+
+## Docs
+
+- [Poora architecture](docs/architecture.md): har layer ka design, interfaces, build steps aur tests, repo layout, roadmap gates, limits aur risks.
