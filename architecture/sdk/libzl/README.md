@@ -1,0 +1,5 @@
+# sdk/libzl/: C API
+
+`zl_contract_load`, `zl_admit`, `zl_stream_open`, `zl_stream_wait`, `zl_cycle_end`. Andar se ye zl-ring ka client hai: control socket se fds leta hai aur `libzlring` se padhta hai. seccomp aur Landlock profiles bhi yahi lagata hai. Baad mein C++/Rust bindings.
+
+Wapas: [architecture/](../../README.md)

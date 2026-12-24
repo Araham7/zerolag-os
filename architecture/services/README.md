@@ -1,0 +1,21 @@
+# services/: Layer 7 aur 8 ki system services
+
+Hardware Tree ke upar baithne wali daemons. Har service zl-init se apne RT contract ke saath chalti hai. `admit/` aur `cap/` Layer 8 aur 9 ke hain, `link/` Layer 10 ka; baaki media services Layer 7 ki.
+
+**Andar ke folders:**
+
+- [`admit/`](admit/)
+- [`audio/`](audio/)
+- [`camd/`](camd/)
+- [`cap/`](cap/)
+- [`fingerprint/`](fingerprint/)
+- [`gnss/`](gnss/)
+- [`link/`](link/)
+- [`modem/`](modem/)
+- [`net/`](net/)
+- [`power/`](power/)
+- [`sensord/`](sensord/)
+
+Pura design: [`docs/architecture.md`](../../docs/architecture.md), section "Layer 7: Media services (audio, sensors, camera, GPS, fingerprint)".
+
+Wapas: [architecture/](../README.md)
