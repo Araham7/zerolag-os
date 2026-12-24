@@ -1,0 +1,51 @@
+#!/bin/sh
+# ZeroLag OS test initramfs ka /init
+# Kernel cmdline se chalta hai:
+#   zl.test=baseline (default)  -> cyclictest idle + load, phir band
+#   zl.test=shell               -> seedha shell
+#   zl.dur=30                   -> har cyclictest run kitne second
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+mount -t tmpfs tmp /tmp
+mkdir -p /dev/shm && mount -t tmpfs shm /dev/shm   # cyclictest ko shm_open chahiye
+mount -t debugfs none /sys/kernel/debug 2>/dev/null
+mount -t tracefs none /sys/kernel/tracing 2>/dev/null
+
+TEST=baseline; DUR=30
+for a in $(cat /proc/cmdline); do
+  case "$a" in zl.test=*) TEST="${a#zl.test=}";; zl.dur=*) DUR="${a#zl.dur=}";; esac
+done
+
+echo
+echo "===== ZeroLag test initramfs ====="
+echo "kernel : $(uname -r) $(uname -v)"
+echo "cpus   : $(grep -c ^processor /proc/cpuinfo)"
+# 7.x mein /sys/kernel/realtime nahi hai, isliye config aur uname se check
+if zcat /proc/config.gz 2>/dev/null | grep -qx 'CONFIG_PREEMPT_RT=y'; then RT=yes; else RT=no; fi
+echo "PREEMPT_RT (/proc/config.gz): $RT"
+echo "cmdline: $(cat /proc/cmdline)"
+
+if [ "$TEST" = shell ]; then
+  exec setsid cttyhack sh
+fi
+
+run_ct() {
+  # -m: memory lock, -S: har CPU pe ek thread, -p90: SCHED_FIFO 90,
+  # -i1000 -d0: har thread 1 ms interval, -q: sirf aakhri summary
+  cyclictest -m -S -p90 -i1000 -d0 -D "$DUR" -q
+}
+
+echo
+echo "===== [1/2] cyclictest idle, ${DUR}s ====="
+run_ct
+echo
+echo "===== [2/2] cyclictest + hackbench load, ${DUR}s ====="
+( while :; do hackbench -g 2 -l 200 >/dev/null 2>&1; done ) &
+LOAD=$!
+run_ct
+kill $LOAD 2>/dev/null
+echo
+echo "===== done ====="
+sync
+poweroff -f

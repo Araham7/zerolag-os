@@ -1,0 +1,73 @@
+# kernel/qemu/: zl-kernel ko laptop pe QEMU mein boot karna
+
+Phase 0 ka pehla kadam: apna zl-kernel (Linux 7.3 LTS, branch `zl/7.3.y`) arm64 ke liye PREEMPT_RT on karke build karo, QEMU ke `virt` machine pe ek chhote busybox initramfs ke saath boot karo, aur cyclictest se latency naapo. Phone ki zaroorat nahi.
+
+```mermaid
+flowchart LR
+    A["zl-kernel<br/>zl/7.3.y"] --> B["defconfig +<br/>zl-base.config"]
+    B --> C["build-kernel.sh<br/>arm64 Image"]
+    D["busybox + rt-tests<br/>+ libnuma (static)"] --> E["build-initramfs.sh<br/>initramfs.cpio.gz"]
+    C --> F["run-qemu.sh<br/>QEMU virt"]
+    E --> F
+    F --> G["/init: cyclictest<br/>idle + hackbench load"]
+    G --> H["qemu-boot.log"]
+```
+
+## Files
+
+| File | Kaam |
+|---|---|
+| [`../config/zl-base.config`](../config/zl-base.config) | RT config fragment: `PREEMPT_RT`, `HZ_1000`, `NO_HZ_FULL`, `RCU_NOCB_CPU`, `CPU_ISOLATION`, osnoise/timerlat tracers, pstore, USB configfs |
+| [`build-kernel.sh`](build-kernel.sh) | zl-kernel shallow clone, defconfig + fragment merge, har option check, `Image` build |
+| [`build-initramfs.sh`](build-initramfs.sh) | busybox 1.36.1, rt-tests 2.5 (cyclictest, hackbench), libnuma 2.0.18 sab static arm64, phir `initramfs.cpio.gz` |
+| [`init`](init) | initramfs ka `/init`: RT check, cyclictest idle, phir cyclictest + hackbench load, phir poweroff |
+| [`run-qemu.sh`](run-qemu.sh) | `qemu-system-aarch64 -M virt`, arm64 host pe KVM, warna TCG; log `qemu-boot.log` mein |
+| [`results/`](results/) | har run ka result, ek file ek din/badlaav ke liye |
+
+## Ek baar setup (Ubuntu 22.04 / 24.04)
+
+```bash
+sudo apt install build-essential gcc-aarch64-linux-gnu bc bison flex \
+  libssl-dev libelf-dev cpio curl git qemu-system-arm
+```
+
+## Chalana
+
+```bash
+cd architecture/kernel/qemu
+./build-kernel.sh        # ~/zl-work/build-arm64/arch/arm64/boot/Image
+./build-initramfs.sh     # ~/zl-work/initramfs.cpio.gz
+./run-qemu.sh            # boot + cyclictest, log: ~/zl-work/qemu-boot.log
+```
+
+Kaam ke variables (sab optional):
+
+- `WORK=~/zl-work`: sab output yahan
+- `KSRC=...`: pehle se clone kiya kernel source
+- `JOBS=8`: kitne parallel compile
+- `ZL_DUR=60`: har cyclictest run kitne second
+- `ZL_TEST=shell`: test ki jagah busybox shell (QEMU se bahar: `Ctrl-A` phir `X`)
+- `EXTRA="isolcpus=2,3 nohz_full=2,3 rcu_nocbs=2,3"`: kernel cmdline mein aur cheezein
+
+## Numbers ko kaise padhna hai
+
+Ye sabse zaroori baat hai: **x86 laptop pe QEMU arm64 ko TCG se emulate karta hai.** Har guest instruction software mein translate hoti hai, aur guest ka "timer" host ke scheduler pe chalta hai. Isliye TCG mein cyclictest ka number milliseconds tak ja sakta hai, aur wo zl-kernel ka nahi, emulator ka number hai.
+
+TCG run se sirf ye pata chalta hai:
+
+- kernel boot hota hai, aur `/proc/config.gz` mein `CONFIG_PREEMPT_RT=y` hai (7.x mein `/sys/kernel/realtime` file nahi hai)
+- cyclictest SCHED_FIFO pe chalta hai, load ke saath bhi system atakta nahi
+- ek change ke baad kuch toota to nahi
+
+**Asli latency number** ke liye do raaste:
+
+1. **arm64 machine + KVM:** jaise Raspberry Pi 5, ya koi bhi arm64 Linux board jisme `/dev/kvm` ho. `run-qemu.sh` khud `-accel kvm -cpu host` le lega. Number ab bhi host kernel pe nirbhar karega, isliye host bhi RT ho to better.
+2. **Seedha hardware (sabse sahi):** zl-kernel ko asli arm64 board ya phone (jaise Poco F1, SDM845) pe boot karke wahi `/init` aur cyclictest chalao. Wahi tumhara baseline hoga, jisse har badlaav ko compare karna hai.
+
+## Aage kya
+
+1. RT cores alag: `EXTRA="isolcpus=2,3 nohz_full=2,3 rcu_nocbs=2,3"` ke saath chalao aur cyclictest ko `-a 2,3` pe lagao.
+2. osnoise/timerlat tracer chala ke dekho ki noise kahan se aata hai (`/sys/kernel/tracing`).
+3. Har badlaav ke baad dobara naapo, aur result [`results/`](results/) mein nayi file mein likho.
+
+Wapas: [kernel/](../README.md)

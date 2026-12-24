@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# build-initramfs.sh: chhota busybox initramfs, jisme static cyclictest + hackbench hain.
+# Output: $WORK/initramfs.cpio.gz
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+WORK="${WORK:-$HOME/zl-work}"
+SRC="$WORK/src"; BLD="$WORK/bld"; SYSROOT="$BLD/sysroot"; ROOT="$BLD/rootfs"
+CC_PREFIX="${CROSS_COMPILE:-aarch64-linux-gnu-}"
+JOBS="${JOBS:-$(nproc)}"
+
+BB_VER=1.36.1; RT_VER=2.5; NUMA_VER=2.0.18
+BUSYBOX_TAR="${BUSYBOX_TAR:-$SRC/busybox-$BB_VER.tar.bz2}"
+RTTESTS_TAR="${RTTESTS_TAR:-$SRC/rt-tests-$RT_VER.tar.gz}"
+NUMACTL_TAR="${NUMACTL_TAR:-$SRC/numactl-$NUMA_VER.tar.gz}"
+
+mkdir -p "$SRC" "$BLD"
+get() { [ -f "$2" ] || { echo ">> download $1"; curl -fL -o "$2" "$1"; }; }
+get "https://busybox.net/downloads/busybox-$BB_VER.tar.bz2" "$BUSYBOX_TAR"
+get "https://git.kernel.org/pub/scm/utils/rt-tests/rt-tests.git/snapshot/rt-tests-$RT_VER.tar.gz" "$RTTESTS_TAR"
+get "https://github.com/numactl/numactl/archive/refs/tags/v$NUMA_VER.tar.gz" "$NUMACTL_TAR"
+
+cd "$BLD"
+rm -rf "busybox-$BB_VER" "rt-tests-$RT_VER" "numactl-$NUMA_VER" "$ROOT"
+tar xf "$BUSYBOX_TAR"; tar xf "$RTTESTS_TAR"; tar xf "$NUMACTL_TAR"
+
+# 1) libnuma (static): rt-tests 2.x ko chahiye. Autotools ke bina seedha compile.
+echo ">> libnuma.a"
+mkdir -p "$SYSROOT/lib" "$SYSROOT/include"
+( cd "numactl-$NUMA_VER"
+  echo '#define HAVE_ATTRIBUTE_SYMVER 1' > config.h
+  for f in libnuma syscall distance affinity sysfs rtnetlink; do
+    "${CC_PREFIX}gcc" -O2 -D_GNU_SOURCE -I. -c "$f.c" -o "$f.o"
+  done
+  "${CC_PREFIX}ar" rcs "$SYSROOT/lib/libnuma.a" libnuma.o syscall.o distance.o affinity.o sysfs.o rtnetlink.o
+  cp numa.h numaif.h numacompat1.h "$SYSROOT/include/" )
+
+# 2) cyclictest + hackbench (static)
+echo ">> rt-tests $RT_VER"
+make -C "rt-tests-$RT_VER" CROSS_COMPILE="$CC_PREFIX" PYLIB= \
+  CFLAGS="-O2 -Wall -I$SYSROOT/include" LDFLAGS="-static -L$SYSROOT/lib" cyclictest hackbench
+
+# 3) busybox (static). TC applet band: naye kernel headers ke saath compile nahi hota.
+echo ">> busybox $BB_VER"
+( cd "busybox-$BB_VER"
+  make ARCH=arm64 CROSS_COMPILE="$CC_PREFIX" defconfig >/dev/null
+  sed -i 's/^# CONFIG_STATIC is not set/CONFIG_STATIC=y/; s/^CONFIG_TC=y/# CONFIG_TC is not set/' .config
+  make ARCH=arm64 CROSS_COMPILE="$CC_PREFIX" oldconfig </dev/null >/dev/null
+  make ARCH=arm64 CROSS_COMPILE="$CC_PREFIX" -j"$JOBS"
+  make ARCH=arm64 CROSS_COMPILE="$CC_PREFIX" CONFIG_PREFIX="$ROOT" install >/dev/null )
+
+# 4) rootfs + init
+echo ">> rootfs"
+mkdir -p "$ROOT"/{proc,sys,dev,tmp,root,usr/bin}
+cp "rt-tests-$RT_VER/cyclictest" "rt-tests-$RT_VER/hackbench" "$ROOT/usr/bin/"
+"${CC_PREFIX}strip" "$ROOT/usr/bin/cyclictest" "$ROOT/usr/bin/hackbench"
+install -m 755 "$HERE/init" "$ROOT/init"
+
+( cd "$ROOT" && find . -print0 | cpio --null -o -H newc --owner root:root 2>/dev/null ) | gzip -9 > "$WORK/initramfs.cpio.gz"
+ls -lh "$WORK/initramfs.cpio.gz"
