@@ -9,6 +9,7 @@ IMAGE="${IMAGE:-$WORK/build-arm64/arch/arm64/boot/Image}"
 INITRD="${INITRD:-$WORK/initramfs.cpio.gz}"
 SMP="${SMP:-4}"; MEM="${MEM:-1024}"
 ZL_TEST="${ZL_TEST:-baseline}"; ZL_DUR="${ZL_DUR:-30}"
+ZL_CPUS="${ZL_CPUS:-}"            # jaise: ZL_CPUS=2,3 (khaali = sab online CPUs)
 EXTRA="${EXTRA:-}"                # jaise: EXTRA="isolcpus=2,3 nohz_full=2,3 rcu_nocbs=2,3"
 
 # arm64 host + /dev/kvm ho to asli CPU (KVM), warna TCG emulation (latency number bekaar)
@@ -19,7 +20,7 @@ else
 fi
 echo ">> QEMU mode: $MODE"
 
-APPEND="console=ttyAMA0 zl.test=$ZL_TEST zl.dur=$ZL_DUR $EXTRA"
+APPEND="console=ttyAMA0 zl.test=$ZL_TEST zl.dur=$ZL_DUR${ZL_CPUS:+ zl.cpus=$ZL_CPUS} $EXTRA"
 qemu-system-aarch64 -M virt "${ACCEL[@]}" -smp "$SMP" -m "$MEM" \
   -kernel "$IMAGE" -initrd "$INITRD" -append "$APPEND" \
   -nographic -no-reboot 2>&1 | tee "$WORK/qemu-boot.log"

@@ -46,6 +46,7 @@ Kaam ke variables (sab optional):
 - `KSRC=...`: pehle se clone kiya kernel source
 - `JOBS=8`: kitne parallel compile
 - `ZL_DUR=60`: har cyclictest run kitne second
+- `ZL_CPUS=2,3`: cyclictest sirf in CPUs pe (default: sab online CPUs, isolcpus wale bhi). `/init` khud `isolcpus` wale CPUs pe nahi chalta, isliye `init` cyclictest ko ye list `-a` se deta hai
 - `ZL_TEST=shell`: test ki jagah busybox shell (QEMU se bahar: `Ctrl-A` phir `X`)
 - `EXTRA="isolcpus=2,3 nohz_full=2,3 rcu_nocbs=2,3"`: kernel cmdline mein aur cheezein
 
@@ -66,7 +67,7 @@ TCG run se sirf ye pata chalta hai:
 
 ## Aage kya
 
-1. RT cores alag: `EXTRA="isolcpus=2,3 nohz_full=2,3 rcu_nocbs=2,3"` ke saath chalao aur cyclictest ko `-a 2,3` pe lagao.
+1. RT cores alag: `EXTRA="isolcpus=2,3 nohz_full=2,3 rcu_nocbs=2,3" ZL_CPUS=2,3 ./run-qemu.sh`. `ZL_CPUS` ke bina bhi chalega, tab cyclictest sab CPUs naapta hai.
 2. osnoise/timerlat tracer chala ke dekho ki noise kahan se aata hai (`/sys/kernel/tracing`).
 3. Har badlaav ke baad dobara naapo, aur result [`results/`](results/) mein nayi file mein likho.
 
