@@ -43,7 +43,8 @@ cd architecture/kernel/qemu
 Kaam ke variables (sab optional):
 
 - `WORK=~/zl-work`: sab output yahan
-- `KSRC=...`: pehle se clone kiya kernel source
+- `KSRC=...`: pehle se clone kiya kernel source. Har run pe script `zl/7.3.y` ka naya version laata hai, lekin sirf tab jab source saaf ho aur usme tumhare apne commits na hon; warna purana source hi build hota hai aur script warning deta hai
+- `ZL_NO_FETCH=1`: bina network, jo source pada hai wahi build
 - `JOBS=8`: kitne parallel compile
 - `ZL_DUR=60`: har cyclictest run kitne second
 - `ZL_CPUS=2,3`: cyclictest sirf in CPUs pe (default: sab online CPUs, isolcpus wale bhi). `/init` khud `isolcpus` wale CPUs pe nahi chalta, isliye `init` cyclictest ko ye list `-a` se deta hai
