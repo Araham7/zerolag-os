@@ -2,8 +2,50 @@
 
 Seedha DRM/KMS pe, sirf yahi `/dev/dri/card0` ka master. Har frame ki deadline agla vblank, aur har frame touch-to-flip latency naapna. Touch input bhi yahin, kyunki touch aur display ek hi latency chain ke do sire hain.
 
-**Andar ke folders:**
+## UI ka poora raasta (faisla 2026-12-27)
 
+Araham ne teeno toolkit chune, ek ke baad ek, sab isi compositor ke upar:
+
+1. **zl-ui (apna, C mein):** pehle. System UI (launcher, status bar, settings) isi se.
+2. **LVGL:** doosra. zl-compositor ka ek client backend, taaki taiyaar touch widgets bhi chal sakein.
+3. **Qt / Flutter:** teesra. Iske liye ek Wayland bridge banega. Laptop/QEMU mein software rendering, phone pe Adreno GPU (Mesa freedreno).
+
+Laptop pe GPU ki zaroorat nahi: QEMU ka virtio-gpu sirf screen deta hai, pixel CPU se likhe jaate hain. GPU wali baat phone (SDM845 ka Adreno 630) ke liye hai, baad mein.
+
+```mermaid
+flowchart TB
+    subgraph APPS["Apps"]
+        ZUI["zl-ui apps (C)"]
+        LV["LVGL apps"]
+        QF["Qt / Flutter apps"]
+    end
+    WB["Wayland bridge (baad mein)"]
+    PROTO["zl-display protocol (zl-ring pe)"]
+    COMP["zl-compositor: frame scheduler + input routing"]
+    KMS["DRM/KMS atomic: planes, page flip"]
+    EVD["evdev: touch, mouse, buttons"]
+    ZUI --> PROTO
+    LV --> PROTO
+    QF --> WB --> PROTO
+    PROTO --> COMP
+    EVD --> COMP
+    COMP --> KMS
+```
+
+## Ab tak kya hua
+
+| Kaam | Halat | Kahan |
+|---|---|---|
+| v0: DRM/KMS atomic, double buffer, har frame ka flip time (bina libdrm) | ho gaya (QEMU TCG): 300/300 flip, 0 missed vblank | [`src/`](src/), [result](qemu/results/2026-12-27-first-window.md) |
+| Touch/mouse (evdev) window tak | baaki (agla kadam) | [`input/`](input/) |
+| `zl-display` protocol, apps ke surfaces | baaki | [`protocol/`](protocol/) |
+| zl-ui toolkit | baaki | |
+| LVGL backend, Wayland bridge (Qt/Flutter) | baaki | |
+
+## Folders
+
+- [`src/`](src/): zl-compositor ka code. `kms.c` (DRM/KMS), `zl-compositor.c` (draw loop). `make` se static arm64 binary.
+- [`qemu/`](qemu/README.md): QEMU mein virtio-gpu screen ke saath test.
 - [`frame-scheduler/`](frame-scheduler/)
 - [`input/`](input/)
 - [`protocol/`](protocol/)

@@ -1,0 +1,13 @@
+# zl-compositor: static arm64 binary (QEMU initramfs aur phone dono ke liye).
+# Laptop pe:  make            (cross)   |   make CROSS_COMPILE=   (host pe check)
+CROSS_COMPILE ?= aarch64-linux-gnu-
+CC     := $(CROSS_COMPILE)gcc
+CFLAGS ?= -O2 -Wall -Wextra -Werror -std=c11
+LDFLAGS ?= -static
+
+zl-compositor: zl-compositor.c kms.c kms.h
+	$(CC) $(CFLAGS) zl-compositor.c kms.c -o $@ $(LDFLAGS)
+
+clean:
+	rm -f zl-compositor
+.PHONY: clean

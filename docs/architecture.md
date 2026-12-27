@@ -499,6 +499,10 @@ flowchart LR
 3. Usme evdev touch padho aur jahan ungli hai wahan ek dot draw karo. Yahi tumhara pehla latency demo hai.
 4. Phir protocol, multiple surfaces, planes, aur GPU path.
 
+**UI toolkit ka faisla (2026-12-27, Araham):** teeno, ek ke baad ek, sab zl-compositor ke upar: (1) apna **zl-ui** C mein (system UI isi se), (2) **LVGL** zl-display protocol ka client backend, (3) **Qt / Flutter** ek Wayland bridge se. Laptop/QEMU mein software rendering (GPU nahi chahiye), phone pe Adreno (freedreno/turnip).
+
+**Abhi tak (2026-12-27):** step 2 QEMU mein ho gaya: [`zl-compositor` v0](../architecture/compositor/README.md) seedhe DRM ioctl se (bina libdrm) virtio-gpu pe atomic modeset, double buffer aur har frame ka page-flip timestamp. 300/300 flip, 0 missed vblank ([result](../architecture/compositor/qemu/results/2026-12-27-first-window.md)); QEMU ka vblank nakli timer hai, number asli panel ke nahi. Kernel ke liye alag fragment [`compositor.config`](../architecture/compositor/qemu/compositor.config) (`zl-base.config` nahi badla). Agla: step 3 (evdev mouse/touch se dot).
+
 **Test:**
 
 - Panel ke asli refresh rate pe 10 minute tak frames: sirf compositor chalte hue koi missed vblank nahi.
