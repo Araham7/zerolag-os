@@ -59,7 +59,8 @@ cp "rt-tests-$RT_VER/cyclictest" "rt-tests-$RT_VER/hackbench" "$ROOT/usr/bin/"
 "${CC_PREFIX}strip" "$ROOT/usr/bin/cyclictest" "$ROOT/usr/bin/hackbench" "$ROOT/usr/bin/zl-dltest" "$ROOT/usr/bin/zl-rtsetup"
 install -m 755 "$HERE/init" "$ROOT/init"
 # zl-init (PID 1, C): boot pe rdinit=/sbin/zl-init se chalta hai (run-qemu.sh ZL_INIT=1)
-mkdir -p "$ROOT/sbin"
+mkdir -p "$ROOT/sbin" "$ROOT/etc/zl/test-services"
+cp "$HERE"/test-services/*.toml "$ROOT/etc/zl/test-services/"   # zl.test=svc ke dummy services
 "${CC_PREFIX}gcc" -O2 -Wall -static "$HERE/../../init/zl-init/zl-init.c" -o "$ROOT/sbin/zl-init"
 "${CC_PREFIX}strip" "$ROOT/sbin/zl-init"
 

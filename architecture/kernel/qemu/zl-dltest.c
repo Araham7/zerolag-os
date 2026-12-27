@@ -5,6 +5,9 @@
 //                                    ek jaise DL threads tab tak banao jab tak kernel mana na kare
 //   zl-dltest pin CPU RD_CPUS        ek hi CPU ka mask DL ke saath (root domain se chhota) chalta hai ya nahi
 //   zl-dltest hog CPUS               har CPU pe ek normal (CFS) busy loop, band hone tak
+//   zl-dltest svc WORK_US              dummy service (zl-init ke test ke liye): har period WORK_US
+//                                    CPU khaao; scheduler zl-init lagata hai (DL pe sched_yield,
+//                                    warna 10 ms so jao). Band hone tak chalta hai
 //   zl-dltest irq DUR CPU PERIOD_US PRIO
 //                                    audio driver ke IRQ thread jaisa: SCHED_FIFO thread har PERIOD_US
 //                                    pe jaagta hai; kitni der se jaaga (wake latency) naapta hai
@@ -369,6 +372,19 @@ static int cmd_irq(int argc, char **argv)
 	return 0;
 }
 
+static int cmd_svc(int argc, char **argv)
+{
+	if (argc != 2) return fprintf(stderr, "use: svc WORK_US\n"), 2;
+	uint64_t work = strtoull(argv[1], 0, 0);
+	int dl = sched_getscheduler(0) == SCHED_DEADLINE;
+	signal(SIGXCPU, SIG_DFL);              // budget se zyada = kernel ka SIGXCPU, process band
+	for (;;) {
+		burn_cpu_us(work);
+		if (dl) sched_yield();             // DL: is period ka kaam khatam
+		else { struct timespec ts = { 0, 10000000 }; nanosleep(&ts, NULL); }
+	}
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -383,6 +399,7 @@ int main(int argc, char **argv)
 	if (!strcmp(argv[1], "admit")) return cmd_admit(argc - 1, argv + 1);
 	if (!strcmp(argv[1], "pin")) return cmd_pin(argc - 1, argv + 1);
 	if (!strcmp(argv[1], "irq")) return cmd_irq(argc - 1, argv + 1);
+	if (!strcmp(argv[1], "svc")) return cmd_svc(argc - 1, argv + 1);
 	fprintf(stderr, "unknown command %s\n", argv[1]);
 	return 2;
 }

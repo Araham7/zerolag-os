@@ -1,0 +1,11 @@
+# bada DL kaam, CPU 3 pe 0.4 (audio 0.2 + touch 0.1 + fair_server 0.05 + ye 0.4 = 0.75)
+name = "test-big1d"
+exec = "/usr/bin/zl-dltest svc 200"
+class = "rt"
+cpu = 3
+after = ["test-touchd"]
+
+[budget]
+policy = "deadline"
+runtime_us = 4000
+period_us = 10000

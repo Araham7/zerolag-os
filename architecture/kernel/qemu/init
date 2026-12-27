@@ -22,6 +22,8 @@
 #                                  (architecture/init/rtsetup/), sirf root partition ke liye
 #   zl.test=initcheck           -> zl-init (PID 1) ka test: PID 1 kaun, boot log, orphan processes
 #                                  saaf hote hain ya nahi, phir exit 3 (zl-init zl.respawn se dobara chalata hai)
+#   zl.test=svc                 -> zl-init services ka test (zl.svcdir=/etc/zl/test-services ke saath):
+#                                  halat table, scheduler/CPU check, kill pe restart, overrun ginti
 #   zl.hkfix=1                  -> partition ke baad unbound kernel threads aur workqueue ko
 #                                  housekeeping CPUs pe bhejo (noise aur part test)
 # PID 1 khud hai to mounts yahan; zl-init (rdinit=/sbin/zl-init zl.run=/init) ke neeche
@@ -184,6 +186,33 @@ if [ "$TEST" = initcheck ]; then
   zl-rtsetup --rt "$CPUS" --check | grep -E 'partition|done|FAIL'
   echo "exit 3 (zl-init ko dobara chalana ya power off karna chahiye)"
   exit 3
+fi
+
+if [ "$TEST" = svc ]; then
+  # services zl-init ne boot pe chala di hain (test-services/*.toml), yahan sirf jaanch
+  st() { echo "-- /run/zl/services:"; cat /run/zl/services; }
+  pid_of() { awk -v n="$1" '$1 == n {print $3}' /run/zl/services; }
+  sleep 3
+  echo; echo "===== [1/4] boot ke baad services ki halat ====="
+  st
+  echo "-- DL hisaab har CPU (total_bw):"
+  awk '/^dl_rq\[/{c=$1} /\.dl_bw->total_bw/{printf "  %s %.3f\n", c, $NF/1048576}' /sys/kernel/debug/sched/debug
+  echo; echo "===== [2/4] har chalti service ka scheduler aur CPU (kernel se) ====="
+  for n in test-audiod test-touchd test-big1d test-irqd test-uid; do
+    p=$(pid_of $n); [ -n "$p" ] && [ "$p" != 0 ] || { echo "$n: nahi chal rahi"; continue; }
+    echo "$n: pid $p, policy $(awk '/^policy/{print $3}' /proc/$p/sched), cpus $(awk '/^Cpus_allowed_list/{print $2}' /proc/$p/status), cgroup $(cat /proc/$p/cgroup)"
+  done
+  echo; echo "===== [3/4] test-audiod ko kill -9: zl-init dobara chalaye? ====="
+  old=$(pid_of test-audiod)
+  if [ -n "$old" ] && [ "$old" -gt 1 ]; then kill -9 "$old"; sleep 2; else echo "test-audiod chal hi nahi rahi"; fi
+  echo "purana pid $old, naya pid $(pid_of test-audiod)"
+  echo; echo "===== [4/4] 5 s baad (test-overd ke overrun aur restart) ====="
+  sleep 5
+  st
+  echo "-- zl-init boot log (services):"; grep -E 'test-|services' /run/zl/boot.log
+  echo "kernel WARN/BUG: $(dmesg | grep -cE 'WARNING:|BUG:|lockup')"
+  echo; echo "===== done (exit 0: zl-init services band karke power off karega) ====="
+  exit 0
 fi
 
 if [ "$TEST" = dl ]; then

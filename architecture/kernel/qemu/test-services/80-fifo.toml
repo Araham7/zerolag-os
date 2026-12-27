@@ -1,0 +1,9 @@
+# IRQ thread jaisi FIFO service CPU 2 pe, audio wale CPU 3 se alag (IRQ + DL niyam)
+name = "test-irqd"
+exec = "/usr/bin/zl-dltest svc 20"
+class = "rt"
+cpu = 2
+
+[budget]
+policy = "fifo"
+priority = 50

@@ -1,0 +1,15 @@
+# audio jaisi RT service: CPU 3 pe 2 ms / 10 ms deadline budget
+name = "test-audiod"
+exec = "/usr/bin/zl-dltest svc 100"
+class = "rt"
+cpu = 3
+
+[budget]
+policy = "deadline"
+runtime_us = 2000
+deadline_us = 10000
+period_us = 10000
+
+[health]
+restart = "always"
+max_restarts = 3

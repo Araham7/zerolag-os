@@ -1,13 +1,14 @@
 # init/zl-init/: zl-init, ZeroLag OS ka PID 1
 
-Kernel ke baad sabse pehle chalne wala program, C mein ([`zl-init.c`](zl-init.c), ek file, sirf libc, ~260 line). Ye pehla chhota version hai: service manifests, `zl-ctl` aur watchdog baad mein judenge.
+Kernel ke baad sabse pehle chalne wala program, C mein ([`zl-init.c`](zl-init.c), ek file, sirf libc, ~520 line). Mounts, RT setup, manifest se services, main program, zombie safai. `zl-ctl` socket aur watchdog baad mein.
 
 ```mermaid
 flowchart TB
     K["kernel: rdinit=/sbin/zl-init<br/>(phone pe init=/sbin/zl-init)"] --> M["mount: /proc /sys /dev /dev/pts<br/>/dev/shm /run /tmp debugfs tracefs"]
     M --> C["/proc/cmdline padho:<br/>zl.rt, zl.hk, zl.run, zl.respawn"]
     C --> R["zl-rtsetup --rt zl.rt<br/>(fail ho to log, boot chalta rahe)"]
-    R --> S["main program: zl.run<br/>(apna session, /dev/console)"]
+    R --> SV["services: zl.svcdir/*.toml<br/>after order, CPU, DL/FIFO budget"]
+    SV --> S["main program: zl.run<br/>(apna session, /dev/console)"]
     S --> L["loop: signalfd<br/>SIGCHLD = har bachcha saaf (zombie nahi)"]
     L -->|"main khatam"| P{"zl.respawn bacha?"}
     P -->|"haan"| S
@@ -23,8 +24,15 @@ flowchart TB
 | `zl.hk=LIST` | housekeeping CPUs (`--hk`) | baaki online CPUs |
 | `zl.run=PATH` | main program | `/bin/sh` |
 | `zl.respawn=N` | main program khatam ho to N baar dobara | 0 |
+| `zl.svcdir=DIR` | services ki manifest files | `/etc/zl/services` |
 
 Har kadam ka log `[ boot se seconds] zl-init: ...` console pe aur `/run/zl/boot.log` mein. PID 1 kabhi exit nahi karta (exit = kernel panic): har galti sirf log hoti hai.
+
+## Services
+
+Har service ki ek `.toml` file (format: [`../manifests/`](../manifests/README.md)). zl-init file naam ke order mein padhta hai, `after` ke hisaab se chalata hai, RT service ko uske CPU ke `zl.rtN` cgroup aur budget ke saath. Kernel budget mana kare (`EBUSY`) to `refused`. `overrun = "kill"` wali service `SIGXCPU` pe band hoti hai aur overrun ginti badhti hai. Restart `always` / `on-failure` / `never`, `max_restarts` tak. Halat `/run/zl/services` mein.
+
+Dhyan: budget `exec` se pehle lagta hai, to startup bhi pehle period mein ginta hai; isliye default `overrun = "throttle"`.
 
 ## Build
 
@@ -38,10 +46,13 @@ QEMU test initramfs ise `/sbin/zl-init` pe rakhta hai. `ZL_INIT=1 ./run-qemu.sh`
 
 [`result`](../../kernel/qemu/results/2026-12-27-zl-init.md): PID 1 zl-init, RT setup boot pe (~0.7 s), 5 orphan processes saaf, 0 zombie, respawn sahi, `isolcpus=domain` wali galat boot line pe "RT setup FAIL" log aur boot phir bhi chala, DL partition test zl-init ke neeche bhi wahi nateeje.
 
+Services test: [`result`](../../kernel/qemu/results/2026-12-27-zl-init-services.md) (`ZL_TEST=svc`).
+
 ## Aage
 
-- service manifests (`/etc/zl/services/*.toml`) padh ke services chalana, `after` ka order
-- `SCHED_DEADLINE` budget har service pe, `SIGXCPU` miss counter
-- `zl-ctl` control socket, watchdog
+- ~~service manifests, `after` order, DL budget, `SIGXCPU` ginti~~: ho gaya
+- service "taiyaar" bataye tab DL lagana (startup budget mein na gine)
+- `[memory]` (mlockall, max_mb), watchdog
+- `zl-ctl` control socket
 
 Wapas: [init/](../README.md)

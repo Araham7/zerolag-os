@@ -1,0 +1,10 @@
+# normal service, housekeeping CPUs pe (koi cgroup nahi, normal scheduler)
+name = "test-uid"
+exec = "/usr/bin/zl-dltest svc 100"
+class = "normal"
+
+[budget]
+policy = "other"
+
+[health]
+restart = "never"

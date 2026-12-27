@@ -277,7 +277,8 @@ flowchart TB
 ```toml
 name = "zl-audiod"
 exec = "/usr/lib/zl/zl-audiod"
-class = "rt"            # rt | ui | normal
+class = "rt"            # rt | normal (ui baad mein)
+cpu = 7                 # rt: kis RT CPU pe (cgroup zl.rt7)
 after = ["zl-hwd"]
 
 [budget]
@@ -285,15 +286,19 @@ policy = "deadline"     # deadline | fifo | other
 runtime_us = 300
 deadline_us = 2000
 period_us = 2000
+overrun = "throttle"    # throttle (default) | kill (SIGXCPU = band + ginti + restart)
 
-[memory]
+[memory]                # abhi zl-init nahi padhta (baad mein)
 lock = true             # mlockall, hot path pe page fault nahi
 max_mb = 32
 
 [health]
-watchdog_ms = 100
-restart = "always"
+watchdog_ms = 100       # abhi nahi padhta (baad mein)
+restart = "always"      # always | on-failure | never
+max_restarts = 3
 ```
+
+**Abhi tak (27 Dec):** zl-init ye manifests padh ke services chalata hai: `after` ka order, RT service apne CPU ke `zl.rtN` cgroup mein, DL/FIFO/normal policy, kernel ka `EBUSY` = service `refused`, `SIGXCPU` = overrun ginti, restart policy, halat `/run/zl/services` mein. QEMU mein 9 dummy services se test ([result](../architecture/kernel/qemu/results/2026-12-27-zl-init-services.md)). Seekh: budget `exec` se pehle lagta hai, to program ka startup bhi pehle period mein ginta hai; isliye default `overrun = "throttle"`, aur aage service "taiyaar" bataye tab zl-init DL lagaye.
 
 **Design:**
 
@@ -307,16 +312,16 @@ restart = "always"
 
 0. ~~RT CPU setup~~: ho gaya, [`zl-rtsetup`](../architecture/init/rtsetup/README.md) (C, ek file): partitions, workqueue/kernel threads/IRQ housekeeping pe, har kadam check, galti pe exit 1. QEMU mein teeno RT test iske saath wahi nateeje ([result](../architecture/kernel/qemu/results/2026-12-27-zl-rtsetup.md)). zl-init ise Phase 1 mein chalayega.
 1. ~~Pehle ek 200 line ka init~~: ho gaya, [`zl-init`](../architecture/init/zl-init/README.md) (C, ~260 line): mounts, boot pe `zl-rtsetup` (`zl.rt=`), main program (`zl.run=`), signalfd se har bachcha saaf, `zl.respawn`, SIGTERM/SIGINT pe power off/reboot, boot log `/run/zl/boot.log`. QEMU mein PID 1 ke roop mein boot: 5 orphans saaf, 0 zombie, galat boot line pe bhi boot chala, DL test wahi nateeje ([result](../architecture/kernel/qemu/results/2026-12-27-zl-init.md)).
-2. TOML parser (chhota, jaise `tomlc99`) ya apna simple key=value format.
-3. cgroup banane aur `cpuset` likhne ka code.
-4. `sched_setattr` wrapper (glibc mein seedha function nahi hai, `syscall(SYS_sched_setattr, ...)` se).
-5. Dependency order (`after = [...]`) ke liye simple topological sort.
-6. `zl-ctl status` command jo har service ka state, CPU, budget aur deadline misses dikhaye.
+2. ~~TOML parser~~: ho gaya, apna chhota parser (`[section]`, string, number, `["a", "b"]`, `#` comment).
+3. ~~cgroup aur `cpuset`~~: ho gaya ([`zl-rtsetup`](../architecture/init/rtsetup/README.md)), RT service apne CPU ke `zl.rtN` mein.
+4. ~~`sched_setattr` wrapper~~: ho gaya (`syscall(SYS_sched_setattr, ...)`), DL aur FIFO.
+5. ~~Dependency order~~: ho gaya; cycle ya missing `after` = service `blocked`, boot nahi rukta.
+6. `zl-ctl status` command: abhi halat `/run/zl/services` file mein (wahi table), control socket aur `zl-ctl` baaki.
 
 **Test:**
 
-- Ek jaan-boojh ke slow test service banao jo budget se zyada chale, aur dekho ki SIGXCPU aur miss counter aata hai.
-- Itni services do ki total budget 100% se upar jaye, aur dekho ki zl-init aakhri wali ko mana karta hai.
+- ~~Ek jaan-boojh ke slow test service~~: ho gaya, `test-overd` pe 3 `SIGXCPU` gine, 2 restart ke baad band.
+- ~~Total budget 100% se upar~~: ho gaya, CPU 3 pe 0.75 ke baad `test-big2d` ko kernel ne `EBUSY` diya, `refused`.
 - Boot ka har phase timestamp ke saath log ho: “power on se launcher” ka time tumhara KPI hai.
 
 ## Layer 4: Hardware Tree (/hw) aur zl-hwd
@@ -852,7 +857,7 @@ flowchart TB
 
 1. **Phase 0 (laptop):** `libzl-ring` aur uske tests; `zl-init` ko `qemu-system-aarch64 -M virt` pe ek RT kernel ke saath boot karo (pehla version ho gaya, 27 Dec); `zl-hwd` ka `sim` backend aur `zl-hw` CLI. Isme phone ki zaroorat bilkul nahi.
 2. **Phase 1 (phone bring-up):** phone lo aur bootloader unlock karo. postmarketOS ka kernel config aur DTS ek reference ki tarah padho (copy nahi, samajhne ke liye). `fastboot boot` se mainline kernel + initramfs, USB `ttyGS0` console.
-3. **Phase 2 (RT kernel):** `zl/7.3.y` branch, config fragments, command line, `zl-rt-power`. cyclictest aur rtla se numbers. (QEMU mein pehle se ho gaya: branch, `zl-base.config`, RT cores ki command line, osnoise/timerlat test, SCHED\_DEADLINE test, har RT CPU ka `root` cpuset partition (alag DL hisaab), partition ke saath noise check aur background kaam housekeeping pe, IRQ thread + DL ek CPU pe ka test, ye setup C program `zl-rtsetup` mein, aur `zl-init` PID 1 jo boot pe ise chalata hai. Phone pe numbers aur `zl-rt-power` baaki.)
+3. **Phase 2 (RT kernel):** `zl/7.3.y` branch, config fragments, command line, `zl-rt-power`. cyclictest aur rtla se numbers. (QEMU mein pehle se ho gaya: branch, `zl-base.config`, RT cores ki command line, osnoise/timerlat test, SCHED\_DEADLINE test, har RT CPU ka `root` cpuset partition (alag DL hisaab), partition ke saath noise check aur background kaam housekeeping pe, IRQ thread + DL ek CPU pe ka test, ye setup C program `zl-rtsetup` mein, aur `zl-init` PID 1 jo boot pe ise chalata hai aur manifest se services chalata hai. Phone pe numbers aur `zl-rt-power` baaki.)
 4. **Phase 3 (rootfs + init):** Buildroot external tree, rootfs userdata pe, zl-init PID 1. U-Boot wala Option B yahin lagao.
 5. **Phase 4 (drivers + /hw):** order: GPIO, touch, panel (`modetest`), sensors, audio. Har driver ke baad `hwmap.toml` mein entry aur `zl-hw stream` test.
 6. **Phase 5 (display):** compositor ka chhota version, touch dot demo, frame timestamps, photodiode + ESP32 rig.

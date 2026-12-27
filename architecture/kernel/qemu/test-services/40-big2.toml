@@ -1,0 +1,11 @@
+# ek aur 0.4: total 1.15 > 0.95, kernel ko mana karna chahiye (refused)
+name = "test-big2d"
+exec = "/usr/bin/zl-dltest svc 200"
+class = "rt"
+cpu = 3
+after = ["test-big1d"]
+
+[budget]
+policy = "deadline"
+runtime_us = 4000
+period_us = 10000

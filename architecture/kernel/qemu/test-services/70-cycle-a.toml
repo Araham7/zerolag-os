@@ -1,0 +1,4 @@
+# a aur b ek doosre ke baad: cycle, dono "blocked"
+name = "test-cycle-a"
+exec = "/usr/bin/zl-dltest svc 10"
+after = ["test-cycle-b"]

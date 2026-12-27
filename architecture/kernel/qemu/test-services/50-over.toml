@@ -1,0 +1,15 @@
+# jaan boojh ke budget (1 ms) se zyada kaam (1.5 ms): SIGXCPU, overrun ginti, 2 restart tak
+name = "test-overd"
+exec = "/usr/bin/zl-dltest svc 1500"
+class = "rt"
+cpu = 2
+
+[budget]
+policy = "deadline"
+runtime_us = 1000
+period_us = 10000
+overrun = "kill"         # SIGXCPU se band, zl-init ginta hai
+
+[health]
+restart = "on-failure"
+max_restarts = 2

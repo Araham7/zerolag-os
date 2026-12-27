@@ -67,7 +67,8 @@ Har phase ke aakhir mein ek gate hai, jo pass hue bina aage nahi badhna. Phase 0
 | Asli latency number (arm64 KVM ya phone) | baaki | |
 | `zl-rt-power`, power policy | baaki | |
 | `zl-init`: PID 1 ka pehla version (C) | ho gaya (QEMU TCG): mounts, boot pe zl-rtsetup, main program, orphans saaf (0 zombie), respawn, power off; galat boot line pe bhi boot chalta hai | [code](architecture/init/zl-init/README.md), [result](architecture/kernel/qemu/results/2026-12-27-zl-init.md) |
-| zl-ring, zl-init (services, manifests, zl-ctl), zl-hwd sim | design ho gaya, code baaki | [`docs/architecture.md`](docs/architecture.md) |
+| `zl-init` services: manifest files se services | ho gaya (QEMU TCG): `after` order, CPU/cgroup, DL/FIFO budget, kernel mana kare to `refused`, overrun ginti, crash pe restart, cycle pe `blocked` | [result](architecture/kernel/qemu/results/2026-12-27-zl-init-services.md) |
+| zl-ring, zl-ctl (control socket), zl-hwd sim | design ho gaya, code baaki | [`docs/architecture.md`](docs/architecture.md) |
 
 QEMU TCG ke latency number emulator ke hain, kernel ke nahi: TCG se sirf ye pakka hota hai ki config aur boot line sahi kaam karti hai.
 

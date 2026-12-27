@@ -1,0 +1,12 @@
+# touch jaisi RT service, audio ke baad
+name = "test-touchd"
+exec = "/usr/bin/zl-dltest svc 50"
+class = "rt"
+cpu = 3
+after = ["test-audiod"]
+
+[budget]
+policy = "deadline"
+runtime_us = 500
+deadline_us = 5000
+period_us = 5000
