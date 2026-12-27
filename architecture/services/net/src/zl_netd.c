@@ -9,6 +9,8 @@
  */
 #define _GNU_SOURCE
 #include "zl_net.h"
+#include "zl_wifi.h"
+#include <linux/nl80211.h>
 #include "../../../init/zl-init/zl_service.h"
 #include <arpa/inet.h>
 #include <errno.h>
@@ -40,10 +42,17 @@ struct iface {
 	uint32_t ip, mask, router, dns[3]; int ndns, prefix, have_addr, have_route; uint32_t lease_s;
 	uint32_t st_ip, st_gw; int st_prefix, is_static;
 	unsigned discovers, offers, acks, naks, renews, rebinds, expires, carrier_lost, binds; uint64_t bound_ms;
+	/* WiFi (station): want = jis network se judna hai (khali = koi nahi). Carrier tab aata hai jab
+	 * kernel associate kar le; DHCP wahi purana raasta. */
+	int wifi, wst; char want[33]; uint8_t bssid[6]; uint32_t freq; int32_t signal_mbm;
+	struct zl_wifi_bss res[16]; int nres; uint64_t res_ms, reconnect_at;
+	unsigned scans, connects, connect_fails, reconnects, disconnects;
 };
+enum { W_IDLE, W_SCANNING, W_CONNECTING, W_CONNECTED };
+static const char *wst_name[] = { "idle", "scanning", "connecting", "connected" };
 
 static struct { struct iface ifs[ZL_NET_MAX_IF]; int n, all, nl, mon, ctl; uint32_t metric;
-                const char *sock, *status, *resolv; } N;
+                const char *sock, *status, *resolv; struct zl_wifi w; int have_wifi; } N;
 static volatile sig_atomic_t g_stop;
 static void on_sig(int s) { (void)s; g_stop = 1; }
 static uint64_t now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000; }
@@ -200,6 +209,58 @@ static void on_dhcp(struct iface *x)
 	}
 }
 
+/* ---------------- WiFi ---------------- */
+static struct iface *by_index(int idx);
+static void wifi_mark(void)
+{
+	if (!N.have_wifi) return;
+	struct zl_wifi_if wi[8]; int n = zl_wifi_ifaces(&N.w, wi, 8);
+	for (int k = 0; k < n; k++) {
+		struct iface *x = by_index(wi[k].ifindex);
+		if (x && !x->wifi && wi[k].iftype == NL80211_IFTYPE_STATION) { x->wifi = 1; zlog("%s: WiFi (phy %u)", x->name, wi[k].wiphy); }
+	}
+}
+static void wifi_connect(struct iface *x)
+{
+	const uint8_t *bssid = NULL; uint32_t freq = 0; int best = -100000;
+	for (int i = 0; i < x->nres; i++)                 /* scan mein mila to sabse tez signal wala BSS */
+		if (!strcmp(x->res[i].ssid, x->want) && x->res[i].signal_mbm > best) { best = x->res[i].signal_mbm; bssid = x->res[i].bssid; freq = x->res[i].freq; }
+	int e = zl_wifi_connect(&N.w, x->ifindex, x->want, bssid, freq);
+	if (e) { zlog("%s: \"%s\" se connect shuru nahi hua: %s", x->name, x->want, strerror(-e)); x->connect_fails++; x->reconnect_at = now_ms() + 2000; return; }
+	x->wst = W_CONNECTING;
+	zlog("%s: \"%s\" se jud raha%s", x->name, x->want, bssid ? "" : " (scan mein nahi dikha, kernel khud dhoondhega)");
+}
+static void wifi_event(void)
+{
+	struct zl_wifi_ev ev;
+	while (zl_wifi_event(&N.w, &ev) == 1) {
+		struct iface *x = by_index(ev.ifindex);
+		if (!x || !x->wifi) continue;
+		if (ev.cmd == NL80211_CMD_NEW_SCAN_RESULTS || ev.cmd == NL80211_CMD_SCAN_ABORTED) {
+			int n = zl_wifi_results(&N.w, x->ifindex, x->res, 16);
+			x->nres = n > 0 ? n : 0; x->res_ms = now_ms(); x->scans++;
+			if (x->wst == W_SCANNING) x->wst = W_IDLE;
+		} else if (ev.cmd == NL80211_CMD_CONNECT) {
+			if (ev.status == 0) {
+				x->wst = W_CONNECTED; x->connects++; memcpy(x->bssid, ev.mac, 6);
+				int n = zl_wifi_results(&N.w, x->ifindex, x->res, 16); x->nres = n > 0 ? n : 0;
+				for (int i = 0; i < x->nres; i++) if (!memcmp(x->res[i].bssid, ev.mac, 6)) { x->freq = x->res[i].freq; x->signal_mbm = x->res[i].signal_mbm; }
+				zlog("%s: \"%s\" se juda (%02x:%02x:%02x:%02x:%02x:%02x, %u MHz)", x->name, x->want, ev.mac[0], ev.mac[1], ev.mac[2], ev.mac[3], ev.mac[4], ev.mac[5], x->freq);
+			} else { x->wst = W_IDLE; x->connect_fails++; x->reconnect_at = now_ms() + 2000; zlog("%s: connect nahi hua (status %d)", x->name, ev.status); }
+		} else if (ev.cmd == NL80211_CMD_DISCONNECT) {
+			x->disconnects++; x->wst = W_IDLE; memset(x->bssid, 0, 6);
+			zlog("%s: WiFi chhoota (reason %d%s)", x->name, ev.reason, ev.by_ap ? ", AP ne" : "");
+			if (x->want[0]) x->reconnect_at = now_ms() + 1000;          /* network yaad hai: phir judo */
+		}
+	}
+}
+static void wifi_tick(struct iface *x, uint64_t t)
+{
+	if (!x->wifi || !x->want[0] || x->admin_down || x->wst != W_IDLE || !x->reconnect_at || t < x->reconnect_at) return;
+	x->reconnect_at = 0; x->reconnects++;
+	wifi_connect(x);
+}
+
 /* carrier/flags badle */
 static struct iface *by_index(int idx) { for (int i = 0; i < N.n; i++) if (N.ifs[i].present && N.ifs[i].ifindex == idx) return &N.ifs[i]; return NULL; }
 static struct iface *by_name(const char *nm) { for (int i = 0; i < N.n; i++) if (!strcmp(N.ifs[i].name, nm)) return &N.ifs[i]; return NULL; }
@@ -222,6 +283,7 @@ static void link_event(void *ctx, const struct zl_nl_link *l, int deleted)
 	if (!x->present) {
 		x->present = 1; x->ifindex = l->ifindex; memcpy(x->mac, l->mac, 6);
 		zlog("%s: mila (index %d)", x->name, l->ifindex);
+		if (N.have_wifi) wifi_mark();
 		if (!x->admin_down && !(l->flags & IFF_UP)) zl_nl_link_set_up(N.nl, x->ifindex, 1);
 	}
 	int was = x->carrier; x->carrier = l->carrier;
@@ -249,6 +311,12 @@ static int status_text(char *o, size_t cap)
 			x->name, x->present ? st_name[x->st] : "gayab", x->carrier, x->mac[0], x->mac[1], x->mac[2], x->mac[3], x->mac[4], x->mac[5],
 			ip, x->have_addr ? x->prefix : 0, gw, dn, sv, x->lease_s, left, x->discovers, x->offers, x->acks, x->naks, x->renews,
 			x->rebinds, x->expires, x->carrier_lost, x->binds, (unsigned long long)x->bound_ms);
+		if (x->wifi && w > 0 && w < cap) {
+			w--;                                          /* usi line mein jodo */
+			w += (size_t)snprintf(o + w, cap - w, " wifi %s ssid %s bssid %02x:%02x:%02x:%02x:%02x:%02x freq %u signal_dbm %d scans %u connects %u fails %u reconnects %u disconnects %u\n",
+				wst_name[x->wst], x->want[0] ? x->want : "-", x->bssid[0], x->bssid[1], x->bssid[2], x->bssid[3], x->bssid[4], x->bssid[5],
+				x->freq, x->signal_mbm / 100, x->scans, x->connects, x->connect_fails, x->reconnects, x->disconnects);
+		}
 	}
 	return (int)w;
 }
@@ -268,14 +336,37 @@ static void control(int c)
 	ssize_t l = recv(c, m, sizeof m - 1, 0);
 	if (l <= 0) return;
 	m[l] = 0;
-	char verb[16] = "", nm[16] = ""; sscanf(m, "%15s %15s", verb, nm);
+	char verb[16] = "", nm[16] = ""; int off = 0; sscanf(m, "%15s %15s %n", verb, nm, &off);
+	const char *arg = off ? m + off : "";              /* CONNECT ke baad ka sab = SSID (space bhi chalega) */
 	struct iface *x = nm[0] ? by_name(nm) : NULL;
 	struct ucred cr; socklen_t cl = sizeof cr;
 	int root = !getsockopt(c, SOL_SOCKET, SO_PEERCRED, &cr, &cl) && cr.uid == 0;
+	int is_wifi_cmd = !strcmp(verb, "SCAN") || !strcmp(verb, "RESULTS") || !strcmp(verb, "CONNECT") || !strcmp(verb, "DISCONNECT");
 	if (!strcmp(verb, "STATUS")) status_text(r, sizeof r);
-	else if (strcmp(verb, "DOWN") && strcmp(verb, "UP") && strcmp(verb, "RENEW")) snprintf(r, sizeof r, "ERR why=bad (STATUS | DOWN|UP|RENEW iface)");
-	else if (!root) snprintf(r, sizeof r, "ERR why=denied");                    /* network badalna sirf root (zl-init/settings) */
+	else if (strcmp(verb, "DOWN") && strcmp(verb, "UP") && strcmp(verb, "RENEW") && !is_wifi_cmd)
+		snprintf(r, sizeof r, "ERR why=bad (STATUS | DOWN|UP|RENEW|SCAN|RESULTS iface | CONNECT iface SSID | DISCONNECT iface)");
 	else if (!x || !x->present) snprintf(r, sizeof r, "ERR why=no_iface");
+	else if (is_wifi_cmd && !x->wifi) snprintf(r, sizeof r, "ERR why=not_wifi");
+	else if (!strcmp(verb, "RESULTS")) {                                    /* scan ke natije sab padh sakte */
+		size_t w = (size_t)snprintf(r, sizeof r, "results %d age_ms %llu\n", x->nres, (unsigned long long)(x->res_ms ? now_ms() - x->res_ms : 0));
+		for (int i = 0; i < x->nres && w < sizeof r; i++) {
+			struct zl_wifi_bss *b = &x->res[i];
+			w += (size_t)snprintf(r + w, sizeof r - w, "bss %02x:%02x:%02x:%02x:%02x:%02x freq %u signal_dbm %d sec %s%s ssid %s\n", b->bssid[0], b->bssid[1], b->bssid[2],
+			                      b->bssid[3], b->bssid[4], b->bssid[5], b->freq, b->signal_mbm / 100, b->sec ? "wpa2" : "open", b->associated ? " (juda)" : "", b->ssid);
+		}
+	}
+	else if (!root) snprintf(r, sizeof r, "ERR why=denied");                    /* network badalna sirf root (zl-init/settings) */
+	else if (!strcmp(verb, "SCAN")) {
+		int e = zl_wifi_scan(&N.w, x->ifindex);
+		if (e) snprintf(r, sizeof r, "ERR why=io reason=%s", strerror(-e)); else { x->wst = x->wst == W_IDLE ? W_SCANNING : x->wst; snprintf(r, sizeof r, "OK"); }
+	} else if (!strcmp(verb, "CONNECT")) {
+		int wpa = 0; for (int i = 0; i < x->nres; i++) if (!strcmp(x->res[i].ssid, arg) && x->res[i].sec) wpa = 1;
+		if (!arg[0] || strlen(arg) > 32) snprintf(r, sizeof r, "ERR why=bad reason=ssid");
+		else if (wpa) snprintf(r, sizeof r, "ERR why=needs_psk (WPA2 abhi nahi bana)");
+		else { snprintf(x->want, sizeof x->want, "%s", arg); if (x->wst == W_CONNECTED) zl_wifi_disconnect(&N.w, x->ifindex); wifi_connect(x); snprintf(r, sizeof r, "OK"); }
+	} else if (!strcmp(verb, "DISCONNECT")) {
+		x->want[0] = 0; x->reconnect_at = 0; zl_wifi_disconnect(&N.w, x->ifindex); snprintf(r, sizeof r, "OK");
+	}
 	else if (!strcmp(verb, "DOWN")) {
 		x->admin_down = 1; drop_addr(x, "DOWN"); set_state(x, ST_DOWN); zl_nl_link_set_up(N.nl, x->ifindex, 0); snprintf(r, sizeof r, "OK");
 	} else if (!strcmp(verb, "UP")) {
@@ -289,7 +380,7 @@ static void control(int c)
 
 static int usage(void)
 {
-	fprintf(stderr, "zl-netd [--iface NAME]... [--static NAME=IP/PFX[,GW]] [--sock P] [--status P] [--resolv P] [--metric N]\n"
+	fprintf(stderr, "zl-netd [--iface NAME]... [--static NAME=IP/PFX[,GW]] [--wifi NAME=SSID] [--sock P] [--status P] [--resolv P] [--metric N]\n"
 	                "  --iface na do to saare ethernet interfaces (lo chhod ke), naye bhi (USB)\n");
 	return 2;
 }
@@ -311,6 +402,15 @@ int zl_netd_main(int argc, char **argv)
 			if (gwb[0] && inet_pton(AF_INET, gwb, &x->st_gw) != 1) return usage();
 			x->st_prefix = pfx; x->is_static = 1;
 		}
+		else if (!strcmp(k, "--wifi")) {                           /* --wifi wlan0=SSID: shuru mein judo, chhoote to phir */
+			char nm[16]; const char *eq = strchr(v, '=');
+			if (!eq || eq - v >= 16 || strlen(eq + 1) > 32 || !eq[1]) return usage();
+			memcpy(nm, v, (size_t)(eq - v)); nm[eq - v] = 0;
+			struct iface *x = by_name(nm);
+			if (!x && N.n < ZL_NET_MAX_IF) { x = &N.ifs[N.n++]; snprintf(x->name, sizeof x->name, "%s", nm); x->sock = -1; }
+			if (!x) return usage();
+			snprintf(x->want, sizeof x->want, "%s", eq + 1);
+		}
 		else if (!strcmp(k, "--sock")) N.sock = v;
 		else if (!strcmp(k, "--status")) N.status = v;
 		else if (!strcmp(k, "--resolv")) N.resolv = v;
@@ -330,29 +430,38 @@ int zl_netd_main(int argc, char **argv)
 	chmod(N.sock, 0666);                             /* STATUS sab padh sakte; badlaav sirf root (SO_PEERCRED) */
 	struct zl_nl_link ls[32]; int nl = zl_nl_links(N.nl, ls, 32);
 	for (int i = 0; i < nl; i++) link_event(NULL, &ls[i], 0);
+	int we = zl_wifi_open(&N.w, 1);
+	N.have_wifi = !we;
+	if (we && we != -ENOENT) zlog("nl80211: %s (WiFi band)", strerror(-we));
+	wifi_mark();
+	for (int i = 0; i < N.n; i++) if (N.ifs[i].wifi && N.ifs[i].want[0]) wifi_connect(&N.ifs[i]);
 	for (int i = 0; i < N.n; i++) if (!N.ifs[i].present) zlog("%s: abhi nahi hai, aane ka intezaar", N.ifs[i].name);
 	write_status(); write_resolv();
 	zl_service_ready();
 	int wd = zl_service_watchdog_ms(); uint64_t next_status = now_ms() + 1000;
 	while (!g_stop) {
-		struct pollfd pf[2 + ZL_NET_MAX_IF]; int map[2 + ZL_NET_MAX_IF], np = 0;
+		struct pollfd pf[3 + ZL_NET_MAX_IF]; int map[3 + ZL_NET_MAX_IF], np = 0;
 		pf[np].fd = N.mon; pf[np].events = POLLIN; map[np++] = -1;
 		pf[np].fd = N.ctl; pf[np].events = POLLIN; map[np++] = -2;
+		if (N.have_wifi) { pf[np].fd = N.w.ev; pf[np].events = POLLIN; map[np++] = -3; }
 		for (int i = 0; i < N.n; i++) if (N.ifs[i].sock >= 0) { pf[np].fd = N.ifs[i].sock; pf[np].events = POLLIN; map[np++] = i; }
 		poll(pf, (nfds_t)np, 100);
 		for (int k = 0; k < np; k++) {
 			if (!(pf[k].revents & POLLIN)) continue;
 			if (map[k] == -1) while (zl_nl_read_links(N.mon, link_event, NULL) > 0) {}
+			else if (map[k] == -3) wifi_event();
 			else if (map[k] == -2) { int c; while ((c = accept4(N.ctl, NULL, NULL, SOCK_CLOEXEC)) >= 0) { control(c); close(c); } }
 			else on_dhcp(&N.ifs[map[k]]);
 		}
 		uint64_t t = now_ms();
 		for (int i = 0; i < N.n; i++) if (N.ifs[i].present && N.ifs[i].carrier && !N.ifs[i].admin_down) tick(&N.ifs[i], t);
+		for (int i = 0; i < N.n; i++) if (N.ifs[i].present) wifi_tick(&N.ifs[i], t);
 		if (wd) zl_service_alive();
 		if (t >= next_status) { write_status(); next_status = t + 1000; }
 	}
 	for (int i = 0; i < N.n; i++) { struct iface *x = &N.ifs[i]; if (x->present) drop_addr(x, "zl-netd band"); if (x->sock >= 0) close(x->sock); }
 	close(N.ctl); unlink(N.sock); unlink(N.status);
+	if (N.have_wifi) zl_wifi_close(&N.w);
 	zlog("band");
 	return 0;
 }

@@ -12,7 +12,7 @@ Hardware Tree ke upar baithne wali daemons. Har service zl-init se apne RT contr
 - [`gnss/`](gnss/)
 - [`link/`](link/)
 - [`modem/`](modem/)
-- [`net/`](net/): zl-netd, network manager (ethernet + DHCP ho gaya; WiFi, Bluetooth aage)
+- [`net/`](net/): zl-netd, network manager (ethernet + DHCP aur khula WiFi ho gaya; WPA2, Bluetooth aage)
 - [`power/`](power/)
 - [`sensord/`](sensord/): zl-sensord, gyro + accel -> /hw/orientation (bana, 27 Dec)
 

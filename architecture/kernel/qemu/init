@@ -438,9 +438,11 @@ if [ "$TEST" = admit ]; then
 fi
 
 if [ "$TEST" = net ]; then
-  echo "===== [1/2] zl-net-test: veth jodi, alag namespace, test ka DHCP server ====="
+  echo "===== [1/3] zl-net-test: veth jodi, alag namespace, test ka DHCP server ====="
   zl-net-test require; echo "(exit $?)"
-  echo; echo "===== [2/2] asli NIC (virtio-net) pe zl-netd, QEMU ka DHCP server ====="
+  echo; echo "===== [2/3] zl-wifi-test: nakli WiFi radios, test ka khula AP ====="
+  zl-wifi-test require; echo "(exit $?)"
+  echo; echo "===== [3/3] asli NIC (virtio-net) pe zl-netd, QEMU ka DHCP server ====="
   mkdir -p /run/zl
   zl-netd 2>&1 &
   NP=$!
