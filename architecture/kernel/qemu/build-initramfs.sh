@@ -95,6 +95,12 @@ HWSRC="$HWD/src/zl_hw.c $HWD/src/hwmap.c $HWD/src/gpiod.c $TRACE/src/zl_trace.c"
 "${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $HWINC "$HWD/tests/zl-hw-test.c" "$HWD/src/zl_hwd.c" $HWSRC "$CAP/src/zl_cap.c" "$CAP/src/zl_capd.c" $RINGSRC -lm -o "$ROOT/usr/bin/zl-hw-test"
 "${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $HWINC "$HWD/tests/zl-gpio-test.c" "$HWD/src/zl_hwd.c" $HWSRC "$CAP/src/zl_cap.c" $RINGSRC -lm -o "$ROOT/usr/bin/zl-gpio-test"
 "${CC_PREFIX}strip" "$ROOT/usr/bin/zl-hwd" "$ROOT/usr/bin/zl-hw" "$ROOT/usr/bin/zl-hw-test" "$ROOT/usr/bin/zl-gpio-test"
+# zl-camd (camera, V4L2 -> dmabuf) + zl-cam CLI + test
+CAM="$HERE/../../services/camd"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -I"$CAM/include" "$CAM/zl-camd.c" "$CAM/src/zl_camd.c" -o "$ROOT/usr/bin/zl-camd"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -I"$CAM/include" "$CAM/zl-cam.c" "$CAM/src/libzl_cam.c" -o "$ROOT/usr/bin/zl-cam"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -I"$CAM/include" "$CAM/tests/zl-cam-test.c" "$CAM/src/libzl_cam.c" -o "$ROOT/usr/bin/zl-cam-test"
+"${CC_PREFIX}strip" "$ROOT/usr/bin/zl-camd" "$ROOT/usr/bin/zl-cam" "$ROOT/usr/bin/zl-cam-test"
 # zl-powerd (RT CPUs ki bijli) + zl-power CLI + test
 PWR="$HERE/../../services/power"
 "${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -I"$PWR/include" "$PWR/zl-powerd.c" "$PWR/src/zl_powerd.c" -o "$ROOT/usr/bin/zl-powerd"

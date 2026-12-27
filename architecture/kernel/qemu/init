@@ -32,6 +32,7 @@
 #                                  ZL_ISOL=2-3 ZL_ISOL_DOMAIN=0 ke saath
 #   zl.test=net                 -> zl-netd: zl-net-test (veth + test ka DHCP server), phir asli virtio NIC pe
 #                                  QEMU ka DHCP. Test kernel (VETH) aur ZL_NET=1 chahiye.
+#   zl.test=camera              -> zl-camd: nakli camera (vivid, test kernel) se dmabuf frames (zl-cam-test)
 #   zl.test=power               -> zl-powerd: nakli sysfs pe policy, phir asli /sys pe PM QoS (zl-power-test)
 #   zl.test=bt                  -> zl-btd: nakli Bluetooth controller (/dev/vhci) pe zl-bt-test. Test kernel chahiye.
 #   zl.test=gpio                -> zl-hwd ka gpiod backend, nakli GPIO chip (gpio-sim) pe: zl-gpio-test.
@@ -457,6 +458,21 @@ if [ "$TEST" = net ]; then
   echo "-- band ke baad zl-netd ka address: $(grep -c . /proc/net/route) route lines (header 1)"
   echo; echo "kernel WARN/BUG: $(dmesg | grep -cE 'WARNING:|BUG:|lockup')"
   dmesg | grep -E 'WARNING:|BUG:' | head -5
+  echo; echo "===== done ====="
+  sync
+  poweroff -f
+fi
+
+if [ "$TEST" = camera ]; then
+  echo "===== zl.test=camera: zl-camd (V4L2 -> dmabuf) ====="
+  for v in /sys/class/video4linux/video*; do [ -e "$v" ] && echo "-- $(basename $v): $(cat $v/name)"; done
+  zl-cam-test /usr/bin/zl-camd; echo "(exit $?)"
+  echo; echo "-- photo aur naap (alag zl-camd):"
+  zl-camd >/tmp/camd.log 2>&1 & CP=$!; sleep 1
+  zl-cam bench 90
+  zl-cam grab /tmp/frame.ppm 30 && zl-cam && { echo "ZL-FRAME-BEGIN"; base64 /tmp/frame.ppm; echo "ZL-FRAME-END"; }
+  kill $CP; wait $CP 2>/dev/null
+  echo; echo "kernel WARN/BUG: $(dmesg | grep -cE 'WARNING:|BUG:|lockup')"
   echo; echo "===== done ====="
   sync
   poweroff -f
