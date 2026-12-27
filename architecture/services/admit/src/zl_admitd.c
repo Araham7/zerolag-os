@@ -52,6 +52,8 @@ struct client { int fd; pid_t pid; uid_t uid; };
 static struct {
 	int      cpus[MAX_CPUS], n_cpus;
 	double   limit, soft_limit, used[MAX_CPUS];
+	double   ext[MAX_CPUS]; int ext_n[MAX_CPUS];   /* kernel mein zl-admitd ke bahar ke DL tasks (zl-init services wagairah) */
+	int      no_scan;
 	int      irq_cpu; uint32_t irq_max_runtime;
 	const char *sock, *status, *hwmap, *thermal_dir, *cg, *prefix;
 	double   thermal_max_c;
@@ -99,6 +101,50 @@ static double thermal_max(void)
 }
 
 static int cpu_idx(int cpu) { for (int i = 0; i < D.n_cpus; i++) if (D.cpus[i] == cpu) return i; return -1; }
+static double tot(int i) { return D.used[i] + D.ext[i]; }
+
+/* Kernel hi asli hisaab hai: /proc ke saare threads mein jo SCHED_DEADLINE pe hain aur hamare contract nahi
+ * (zl-init ke budget wale services, ya koi aur), unka runtime/period us RT CPU pe gino. Root partition ek
+ * CPU ka hai, isliye DL thread ki affinity = uska CPU. Cold path: sirf ADMIT, LIST aur status pe. */
+static void scan_kernel(void)
+{
+	for (int i = 0; i < D.n_cpus; i++) { D.ext[i] = 0; D.ext_n[i] = 0; }
+	if (D.no_scan) return;
+	DIR *pd = opendir("/proc");
+	if (!pd) return;
+	struct dirent *pe;
+	while ((pe = readdir(pd))) {
+		if (pe->d_name[0] < '0' || pe->d_name[0] > '9') continue;
+		char tp[320]; snprintf(tp, sizeof tp, "/proc/%s/task", pe->d_name);
+		DIR *td = opendir(tp);
+		if (!td) continue;
+		struct dirent *te;
+		while ((te = readdir(td))) {
+			if (te->d_name[0] < '0' || te->d_name[0] > '9') continue;
+			pid_t tid = (pid_t)atoi(te->d_name);
+			int ours = 0;
+			for (int i = 0; i < MAX_CONTRACTS; i++) if (D.c[i].used && D.c[i].applied && D.c[i].tid == tid) ours = 1;
+			if (ours) continue;
+			struct sched_attr_k a = { .size = sizeof a };
+			if (syscall(SYS_sched_getattr, tid, &a, sizeof a, 0) || a.sched_policy != 6 || !a.sched_period) continue;
+			cpu_set_t cs; CPU_ZERO(&cs);
+			if (sched_getaffinity(tid, sizeof cs, &cs) || CPU_COUNT(&cs) != 1) continue;
+			for (int i = 0; i < D.n_cpus; i++)
+				if (CPU_ISSET(D.cpus[i], &cs)) { D.ext[i] += (double)a.sched_runtime / (double)a.sched_period; D.ext_n[i]++; }
+		}
+		closedir(td);
+	}
+	closedir(pd);
+}
+
+static int cpu_line(char *b, size_t cap, int i)
+{
+	int o = snprintf(b, cap, "cpu %d used %.3f free %.3f", D.cpus[i], tot(i), D.limit - tot(i));
+	if (D.ext_n[i]) o += snprintf(b + o, cap - (size_t)o, " kernel_other %.3f (%d DL tasks)", D.ext[i], D.ext_n[i]);
+	if (D.cpus[i] == D.irq_cpu) o += snprintf(b + o, cap - (size_t)o, " irq");
+	o += snprintf(b + o, cap - (size_t)o, "\n");
+	return o;
+}
 
 static void write_status(void)
 {
@@ -107,8 +153,7 @@ static void write_status(void)
 	FILE *f = fopen(tmp, "we"); if (!f) return;
 	fprintf(f, "limit %.2f soft_limit %.2f granted %llu denied %llu apply %d\n", D.limit, D.soft_limit,
 	        (unsigned long long)D.granted, (unsigned long long)D.denied, D.apply);
-	for (int i = 0; i < D.n_cpus; i++)
-		fprintf(f, "cpu %d used %.3f free %.3f%s\n", D.cpus[i], D.used[i], D.limit - D.used[i], D.cpus[i] == D.irq_cpu ? " irq" : "");
+	for (int i = 0; i < D.n_cpus; i++) { char l[160]; cpu_line(l, sizeof l, i); fputs(l, f); }
 	for (int i = 0; i < MAX_CONTRACTS; i++) if (D.c[i].used)
 		fprintf(f, "contract %u %s %s cpu %d %u/%u us u %.3f pid %d tid %d applied %d\n", D.c[i].id, D.c[i].name, cls_name[D.c[i].cls],
 		        D.c[i].cpu, D.c[i].runtime, D.c[i].period, D.c[i].u, (int)D.c[i].pid, (int)D.c[i].tid, D.c[i].applied);
@@ -189,7 +234,8 @@ static void do_admit(int ci, char **w, int n)
 	if (cls != ZL_CLASS_HARD && t > -999 && t >= D.thermal_max_c) {
 		deny(cl->fd, "thermal", NULL, "phone garam hai (%.1f C, had %.1f C): abhi sirf hard contracts", t, D.thermal_max_c); return;
 	}
-	/* CPU: jahan fit ho, unme sabse khaali. Kernel pe lage contracts: ek process ke saare ek hi CPU pe
+	scan_kernel();
+	/* CPU: jahan fit ho, unme sabse khaali (hamare contracts + kernel ke baaki DL tasks). Kernel pe lage contracts: ek process ke saare ek hi CPU pe
 	   (process ek hi cgroup zl.rtN mein reh sakta hai, aur DL task ka root domain badalna galat) */
 	double u = (double)rt / per, lim = cls == ZL_CLASS_SOFT ? D.soft_limit : D.limit;
 	int best = -1, irq_block = 0, same = -1;
@@ -197,15 +243,15 @@ static void do_admit(int ci, char **w, int n)
 		for (int i = 0; i < MAX_CONTRACTS; i++) if (D.c[i].used && D.c[i].applied && D.c[i].pid == cl->pid) same = D.c[i].cpu;
 	for (int i = 0; i < D.n_cpus; i++) {
 		if (same >= 0 && D.cpus[i] != same) continue;
-		if (D.cpus[i] == D.irq_cpu && rt > D.irq_max_runtime) { if (D.used[i] + u <= lim + 1e-9) irq_block = 1; continue; }
-		if (D.used[i] + u > lim + 1e-9) continue;
-		if (best < 0 || D.used[i] < D.used[best]) best = i;
+		if (D.cpus[i] == D.irq_cpu && rt > D.irq_max_runtime) { if (tot(i) + u <= lim + 1e-9) irq_block = 1; continue; }
+		if (tot(i) + u > lim + 1e-9) continue;
+		if (best < 0 || tot(i) < tot(best)) best = i;
 	}
 	if (best < 0) {
 		/* counter-offer: sabse zyada khaali CPU (IRQ niyam ke saath) */
 		double fr = 0; int oc = -1;
 		for (int i = 0; i < D.n_cpus; i++) {
-			double f = lim - D.used[i];
+			double f = lim - tot(i);
 			if (D.cpus[i] == D.irq_cpu && f * per > D.irq_max_runtime) f = (double)D.irq_max_runtime / per;
 			if (f > fr) { fr = f; oc = D.cpus[i]; }
 		}
@@ -244,7 +290,7 @@ static void do_admit(int ci, char **w, int n)
 	D.used[best] += u;
 	if (k->pending) { reply(cl->fd, "MOVED id=%u cpu=%d", k->id, k->cpu); write_status(); return; }
 	D.granted++;
-	reply(cl->fd, "GRANT id=%u cpu=%d util=%.3f applied=%d%s%s", k->id, k->cpu, D.used[best], k->applied, token[0] ? " token=" : "", token);
+	reply(cl->fd, "GRANT id=%u cpu=%d util=%.3f applied=%d%s%s", k->id, k->cpu, tot(best), k->applied, token[0] ? " token=" : "", token);
 	write_status();
 }
 
@@ -271,7 +317,7 @@ static void handle(int ci, char *msg)
 		}
 		k->applied = 1; D.granted++;
 		int i = cpu_idx(k->cpu);
-		reply(fd, "GRANT id=%u cpu=%d util=%.3f applied=1", k->id, k->cpu, i >= 0 ? D.used[i] : 0);
+		reply(fd, "GRANT id=%u cpu=%d util=%.3f applied=1", k->id, k->cpu, i >= 0 ? tot(i) : 0);
 		write_status();
 		return;
 	}
@@ -283,8 +329,8 @@ static void handle(int ci, char *msg)
 	}
 	if (!strcmp(w[0], "LIST")) {
 		char b[ZL_ADMIT_MSG]; int o = 0;
-		for (int i = 0; i < D.n_cpus && o < (int)sizeof b - 80; i++)
-			o += snprintf(b + o, sizeof b - (size_t)o, "cpu %d used %.3f free %.3f%s\n", D.cpus[i], D.used[i], D.limit - D.used[i], D.cpus[i] == D.irq_cpu ? " irq" : "");
+		scan_kernel();
+		for (int i = 0; i < D.n_cpus && o < (int)sizeof b - 160; i++) o += cpu_line(b + o, sizeof b - (size_t)o, i);
 		for (int i = 0; i < MAX_CONTRACTS && o < (int)sizeof b - 100; i++) if (D.c[i].used)
 			o += snprintf(b + o, sizeof b - (size_t)o, "contract %u %s %s cpu %d %u/%u us\n", D.c[i].id, D.c[i].name, cls_name[D.c[i].cls], D.c[i].cpu, D.c[i].runtime, D.c[i].period);
 		send(fd, b, (size_t)o, MSG_NOSIGNAL | MSG_DONTWAIT);
@@ -315,7 +361,7 @@ static int usage(void)
 {
 	fprintf(stderr, "zl-admitd --rt-cpus 2-3 [--limit 0.95] [--soft-limit 0.80] [--irq-cpu C --irq-max-runtime-us N]\n"
 	                "           [--hwmap F] [--thermal-dir D] [--thermal-max-c 85] [--apply [--cg /sys/fs/cgroup] [--prefix zl.rt]]\n"
-	                "           [--sock P] [--status F]\n");
+	                "           [--no-kernel-scan] [--sock P] [--status F]\n");
 	return 2;
 }
 
@@ -329,6 +375,7 @@ int zl_admitd_main(int argc, char **argv)
 	for (int i = 1; i < argc; i++) {
 		const char *k = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
 		if (!strcmp(k, "--apply")) { D.apply = 1; continue; }
+		if (!strcmp(k, "--no-kernel-scan")) { D.no_scan = 1; continue; }
 		if (!v) return usage();
 		i++;
 		if (!strcmp(k, "--rt-cpus")) cpus = v;

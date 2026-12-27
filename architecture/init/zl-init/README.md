@@ -31,7 +31,7 @@ Har kadam ka log `[ boot se seconds] zl-init: ...` console pe aur `/run/zl/boot.
 
 ## Services
 
-Har service ki ek `.toml` file (format: [`../manifests/`](../manifests/README.md)). zl-init file naam ke order mein padhta hai, `after` ke hisaab se chalata hai, RT service ko uske CPU ke `zl.rtN` cgroup aur budget ke saath. Kernel budget mana kare (`EBUSY`) to `refused`. `overrun = "kill"` wali service `SIGXCPU` pe band hoti hai aur overrun ginti badhti hai. Restart `always` / `on-failure` / `never`, `max_restarts` tak. Halat `/run/zl/services` mein.
+Har service ki ek `.toml` file (format: [`../manifests/`](../manifests/README.md)). zl-init file naam ke order mein padhta hai, `after` ke hisaab se chalata hai, RT service ko uske CPU ke `zl.rtN` cgroup aur budget ke saath. Kernel budget mana kare (`EBUSY`) to `refused`. `overrun = "kill"` wali service `SIGXCPU` pe band hoti hai aur overrun ginti badhti hai. Restart `always` / `on-failure` / `never`, `max_restarts` tak. Halat `/run/zl/services` mein. zl-init ke diye DL budget [zl-admitd](../../services/admit/README.md) apne aap ginta hai (kernel se padh ke, `kernel_other`), isliye apps ke contracts inke upar nahi chadhte ([result](../../kernel/qemu/results/2026-12-27-admit-kernel-scan.md)).
 
 Dhyan: budget `exec` se pehle lagta hai, to startup bhi pehle period mein ginta hai; isliye default `overrun = "throttle"`. Hal: `after_ready = true`. Service pehle normal scheduler pe taiyaari karti hai, phir [`zl_service.h`](zl_service.h) ka `zl_service_ready()` bulati hai (`[memory] lock = true` ho to mlockall bhi), aur zl-init us thread pe budget lagata hai. `ready_timeout_ms` tak ready nahi = band. `max_mb` = `RLIMIT_AS`. Status table mein `MLOCK_KB` (`VmLck`).
 

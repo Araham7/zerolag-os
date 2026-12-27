@@ -90,6 +90,7 @@ Har phase ke aakhir mein ek gate hai, jo pass hue bina aage nahi badhna. Phase 0
 | zl-hwd producers RT CPU pe (zl-trace se mili wajah ka sudhaar) | ho gaya (QEMU arm64): audio xruns ~5x kam, mic -> speaker max 98.9 ms se 9 ms, sample p99 3.6 ms se 0.3 ms | [result](architecture/kernel/qemu/results/2026-12-27-rt-producers.md) |
 | `zl-audiod` apps ki awaaz + mixer (libzl-audio, `zl-play`) | ho gaya (PC + QEMU arm64): 13/13 tests; 8 apps tak, app ka apna ring (buffer = latency), mic + apps mix + limiter, kharab/crash app baaki ko nahi rokti; PC pe app underruns 0 | [result](architecture/kernel/qemu/results/2026-12-27-zl-audiod-apps.md) |
 | zl-audiod, zl-sensord apna RT contract zl-admitd se (libzl-admit `zl_admit_rt_thread`) | ho gaya (PC + QEMU arm64): QEMU mein dono `SCHED_DEADLINE` pe alag RT CPUs (2, 3), daemon band = contract khatam; zl-admitd na ho ya mana kare to `--cpu/--fifo` | [result](architecture/kernel/qemu/results/2026-12-27-daemons-admit.md) |
+| zl-admitd kernel ke saare DL tasks ginta hai (zl-init services bhi) | ho gaya (QEMU arm64): CPU 3 pe bahar ka 0.4 DL task `kernel_other` dikha, 0.9 wali app ko kernel `EBUSY` ke bajaye `DENY` + offer 5500 us | [result](architecture/kernel/qemu/results/2026-12-27-admit-kernel-scan.md) |
 | contract renegotiation, asli backends (gpiod, iio, alsa), app volume/stereo | design ho gaya, code baaki | [`docs/architecture.md`](docs/architecture.md) |
 
 QEMU TCG ke latency number emulator ke hain, kernel ke nahi: TCG se sirf ye pakka hota hai ki config aur boot line sahi kaam karti hai.

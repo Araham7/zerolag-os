@@ -27,7 +27,7 @@ flowchart TB
 - **CPU chunna:** jahan fit ho, unme sabse khaali (kaam failao). Kernel pe lage contracts: ek process ke saare ek hi CPU pe (process ek hi cgroup mein reh sakta hai).
 - **IRQ CPU** (`--irq-cpu C --irq-max-runtime-us N`): audio/touch IRQ threads wale CPU pe sirf chhote jobs, kyunki DL task FIFO IRQ threads ko rokta hai ([test](../../kernel/qemu/results/2026-12-27-irq-thread-dl.md)).
 - **Counter-offer:** sabse khaali CPU pe isi period mein kitna runtime (`offer_runtime_us`), ya isi runtime pe kitna lamba period (`offer_period_us`).
-- **Kernel aakhri faisla:** zl-admitd ke bahar ke DL tasks (jaise zl-init ke budget wale services) bhi kernel mein hain. Kernel `EBUSY` de to `DENY why=kernel`. Aage zl-init aur zl-admitd ek hi hisaab share karenge.
+- **Kernel ke baaki DL tasks bhi hisaab mein:** zl-admitd ke bahar ke DL tasks (jaise zl-init ke budget wale services) bhi kernel mein hain. Har `ADMIT` aur `LIST` pe zl-admitd `/proc` ke threads `sched_getattr` se padhta hai, aur jo DL thread ek RT CPU pe hai uska hissa `kernel_other` ban ke us CPU ke `used` mein judta hai. Isliye aisa CPU bhara dikhta hai aur app ko kernel `EBUSY` ke bajaye saaf `DENY why=cpu` + counter-offer milta hai ([result](../../kernel/qemu/results/2026-12-27-admit-kernel-scan.md)). Phir bhi kernel `EBUSY` de to `DENY why=kernel`. `--no-kernel-scan` se band.
 
 **Kernel pe lagana do kadam mein kyun:** kernel `SCHED_DEADLINE` dete waqt thread ke *abhi ke* CPU ka root domain dekhta hai. Cgroup badalne se thread ki affinity badal jaati hai, par soya hua thread agle wake tak purane (housekeeping) CPU pe rehta hai, tab `EPERM`. Isliye zl-admitd pehle `MOVED` bhejta hai, library (`zl_admit_request`) thread ke naye CPU pe aane tak rukti hai, phir `APPLY`.
 
