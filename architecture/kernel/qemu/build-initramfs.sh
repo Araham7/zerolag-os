@@ -69,8 +69,10 @@ RING="$HERE/../../ring"
 "${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -I"$RING/include" "$RING/tests/zl-ring-test.c" "$RING/src/zl_ring.c" -o "$ROOT/usr/bin/zl-ring-test"
 "${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -I"$RING/include" "$RING/bench/zl-ring-bench.c" "$RING/src/zl_ring.c" -o "$ROOT/usr/bin/zl-ring-bench"
 "${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread -I"$RING/include" -I"$RING/proto" "$RING/tests/zl-ring-ctl-test.c" \
-  "$RING/src/zl_ring.c" "$RING/src/zl_ring_server.c" "$RING/src/zl_ring_client.c" "$RING/proto/zl_ring_proto.c" -o "$ROOT/usr/bin/zl-ring-ctl-test"
-"${CC_PREFIX}strip" "$ROOT/usr/bin/zl-ring-test" "$ROOT/usr/bin/zl-ring-bench" "$ROOT/usr/bin/zl-ring-ctl-test"
+  "$RING/src/zl_ring.c" "$RING/src/zl_ring_server.c" "$RING/src/zl_ring_client.c" "$RING/src/zl_ring_stream.c" "$RING/proto/zl_ring_proto.c" -o "$ROOT/usr/bin/zl-ring-ctl-test"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread -I"$RING/include" -I"$RING/proto" "$RING/tests/zl-ring-crash-test.c" \
+  "$RING/src/zl_ring.c" "$RING/src/zl_ring_server.c" "$RING/src/zl_ring_client.c" "$RING/src/zl_ring_stream.c" "$RING/proto/zl_ring_proto.c" -o "$ROOT/usr/bin/zl-ring-crash-test"
+"${CC_PREFIX}strip" "$ROOT/usr/bin/zl-ring-test" "$ROOT/usr/bin/zl-ring-bench" "$ROOT/usr/bin/zl-ring-ctl-test" "$ROOT/usr/bin/zl-ring-crash-test"
 
 ( cd "$ROOT" && find . -print0 | cpio --null -o -H newc --owner root:root 2>/dev/null ) | gzip -9 > "$WORK/initramfs.cpio.gz"
 ls -lh "$WORK/initramfs.cpio.gz"

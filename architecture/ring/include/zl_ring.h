@@ -32,6 +32,7 @@ enum zl_ring_policy { ZL_POLICY_OVERWRITE = 0, ZL_POLICY_DROP_NEWEST = 1 };
 enum zl_ring_state  { ZL_RING_INIT = 0, ZL_RING_LIVE = 1, ZL_RING_CLOSED = 2 };
 enum zl_ring_kind   { ZL_KIND_QUEUE = 0, ZL_KIND_MAILBOX = 1, ZL_KIND_DESC = 2 };
 enum zl_wait_mode   { ZL_WAIT_FUTEX = 0, ZL_WAIT_SPIN = 1, ZL_WAIT_HYBRID = 2 };
+enum zl_event_kind  { ZL_EV_CLOSED = 1, ZL_EV_MOVED = 2, ZL_EV_REVOKED = 3 };   /* control socket ka EVENT */
 
 #define ZL_FEAT_DESC        (1u << 0)
 #define ZL_FEAT_RETURN_RING (1u << 1)

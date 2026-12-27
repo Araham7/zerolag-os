@@ -806,6 +806,7 @@ flowchart TB
 | Reader dheema (overwrite ring) | reader samples khota hai, `lost` badhta hai, agle sample pe `ZL_F_RING_LOST` | koi nahi chahiye; app decide kare | slow reader test: `got + lost == pushed` |
 | Reliable reader dheema (`DROP_NEWEST`) | producer naye samples chhodta hai, `dropped` badhta hai | broker reader ka lag monitor karta hai; trusted reader hi reliable hai | drop test |
 | Reader `kill -9` | page mein stale tail aur `in_wait` reh sakte hain | broker: pidfd readable → `active_mask` se hatao → `qs_gen` badalne ke baad page unmap. Mask se hatte hi stale `in_wait` ki wajah se wakes band | 1 ms ke andar cleanup |
+| (27 Dec ko bana) | `zl_stream` neeche ki teen lines (producer kill, backend restart, broker crash) apne aap sambhalta hai; naya ring `EVENT MOVED` se, naye reader ka tail 0 (naya ring), MOVED ke baad server reader turant active karta hai | `libzl-ring` | [crash test](../kernel/qemu/results/2026-12-27-zl-ring-crash.md) |
 | Producer `kill -9` beech write mein | us slot ka seq odd, `head` purana. Readers ko naya data nahi, adhoora bhi nahi | readers socket EOF / `EVENT` dekhte hain. Sealed memfd ko naya process RW map nahi kar sakta, isliye restart pe naya ring + `MOVED` | test hook se reserve aur commit ke beech kill |
 | Backend ka restart (same process, jaise sensor reconfig) | wahi ring, `epoch++`, pehle sample pe `ZL_F_DISCONT` | producer | reconfig test |
 | Broker (zl-hwd) crash | saare control sockets band, data aana band | zl-init restart karta hai; libzl backoff ke saath reconnect aur reopen; app ko naye ring ka pehla sample `ZL_F_DISCONT` ke saath | zl-hwd kill test |
@@ -1074,7 +1075,7 @@ Laptop pe RT kernel aur `isolcpus` optional hain: pehle normal kernel pe naapo, 
 
 ## Banane ka order
 
-**Abhi tak (27 Dec):** M4 bhi ho gaya: [`proto/`](proto/), [`src/zl_ring_server.c`](src/zl_ring_server.c), [`src/zl_ring_client.c`](src/zl_ring_client.c), saath mein M5/M6 ke kuch hisse (`SO_PEERPIDFD`, reader mara to cleanup, uid/gid policy, cap token hook) ([result](../kernel/qemu/results/2026-12-27-zl-ring-ctl.md)). M1, M2 aur M3 ho gaye (v2 header line 0 ke saath): [`include/`](include/), [`src/zl_ring.c`](src/zl_ring.c), [`tests/`](tests/), [`bench/`](bench/). [Result](../kernel/qemu/results/2026-12-27-zl-ring.md).
+**Abhi tak (27 Dec):** M6 bhi ho gaya: [`src/zl_ring_stream.c`](src/zl_ring_stream.c) (`zl_stream`: reconnect + reopen, MOVED, DISCONT) aur `zl_ring_server_replace_node()` ([result](../kernel/qemu/results/2026-12-27-zl-ring-crash.md)). M4 bhi ho gaya: [`proto/`](proto/), [`src/zl_ring_server.c`](src/zl_ring_server.c), [`src/zl_ring_client.c`](src/zl_ring_client.c), saath mein M5/M6 ke kuch hisse (`SO_PEERPIDFD`, reader mara to cleanup, uid/gid policy, cap token hook) ([result](../kernel/qemu/results/2026-12-27-zl-ring-ctl.md)). M1, M2 aur M3 ho gaye (v2 header line 0 ke saath): [`include/`](include/), [`src/zl_ring.c`](src/zl_ring.c), [`tests/`](tests/), [`bench/`](bench/). [Result](../kernel/qemu/results/2026-12-27-zl-ring.md).
 
 Har milestone ke aakhir mein ek gate hai. Gate pass hue bina aage mat badhna (architecture.md ke roadmap jaisa).
 

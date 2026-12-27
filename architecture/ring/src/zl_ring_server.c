@@ -188,6 +188,49 @@ static struct stream *find_stream(struct client *c, uint64_t id)
 	return NULL;
 }
 
+int zl_ring_server_replace_node(struct zl_ring_server *s, const char *node, struct zl_ring *new_ring, uint32_t rate_hz)
+{
+	int ni = find_node(s, node);
+	if (ni < 0) return -ENOENT;
+	if (!new_ring) return -EINVAL;
+	struct node *n = &s->nodes[ni];
+	struct zl_ring *old = n->ring;
+	n->ring = new_ring;                      /* naye OPEN ab naye ring pe */
+	if (rate_hz) n->rate_hz = rate_hz;
+	const struct zl_ring_hdr *h = new_ring->hdr;
+	for (uint32_t i = 0; i < s->max_clients; i++) {
+		struct client *c = &s->cl[i];
+		for (int k = 0; c->fd >= 0 && k < ZL_CTL_MAX_STREAMS; k++) {
+			struct stream *st = &c->st[k];
+			if (!st->used || st->node != ni) continue;
+			zl_ring_reader_free(old, st->idx);   /* purane ring ka reader page */
+			int pfd; uint32_t idx;
+			struct zl_msg_builder b;
+			if (zl_ring_reader_alloc(new_ring, n->pol.reliable ? ZL_RD_RELIABLE : 0, &pfd, &idx)) {
+				uint64_t id = st->id;
+				memset(st, 0, sizeof *st); n->readers--;
+				zl_mb_init(&b, ZL_MSG_EVENT, 0, 0);
+				zl_mb_u64(&b, ZL_T_STREAM_ID, id);
+				zl_mb_u32(&b, ZL_T_EVENT_KIND, ZL_EV_CLOSED);
+				if (send_msg(s, c, &b, NULL, 0)) break;
+				continue;
+			}
+			st->idx = idx; st->started = 1;
+			zl_ring_reader_activate(new_ring, idx);   /* naya ring: tail 0 hi sahi hai */
+			zl_mb_init(&b, ZL_MSG_EVENT, 0, 2);
+			zl_mb_u64(&b, ZL_T_STREAM_ID, st->id);
+			zl_mb_u32(&b, ZL_T_EVENT_KIND, ZL_EV_MOVED);
+			zl_mb_u32(&b, ZL_T_SLOT_SIZE, h->slot_size);
+			zl_mb_u32(&b, ZL_T_SLOT_COUNT, h->slot_count);
+			uint32_t roles[2] = { ZL_FD_DATA, ZL_FD_READER_PAGE };
+			zl_mb_u32list(&b, ZL_T_FD_ROLE, roles, 2);
+			int fds[2] = { zl_ring_data_fd(new_ring), pfd };
+			if (send_msg(s, c, &b, fds, 2)) break;   /* client band: drop_client ne naya reader bhi free kiya */
+		}
+	}
+	return 0;
+}
+
 int zl_ring_server_remove_node(struct zl_ring_server *s, const char *node)
 {
 	int ni = find_node(s, node);

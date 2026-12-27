@@ -10,6 +10,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "zl_ring.h"
 
 #define ZL_PROTO_MAGIC    0x5A43u      /* "ZC" */
 #define ZL_PROTO_VER      1
@@ -45,7 +46,7 @@ enum zl_tag {
 };
 
 enum zl_fd_role { ZL_FD_DATA = 1, ZL_FD_READER_PAGE = 2, ZL_FD_CAP_TOKEN = 3 };
-enum zl_event_kind { ZL_EV_CLOSED = 1, ZL_EV_MOVED = 2, ZL_EV_REVOKED = 3 };
+/* EVENT_KIND values (ZL_EV_*): zl_ring.h mein, kyunki apps bhi dekhti hain */
 
 struct zl_msg_hdr {
 	uint16_t magic;

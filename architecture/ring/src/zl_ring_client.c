@@ -19,8 +19,33 @@ struct zl_ring_client {
 	int fd;
 	int timeout_ms;
 	uint32_t next_req;
-	int ev_pending; uint64_t ev_stream; uint32_t ev_kind;
+	struct zl_ring_event evq[8];         /* server ke EVENT jo request ke beech aaye */
+	int nev;
+	int dead;                            /* server ka EOF dikh gaya */
 };
+
+static void close_fds(int *fds, int n);
+
+/* EVENT ko queue mein rakho (MOVED ke fds bhi). Queue bhari ho to sabse purana chhodo. */
+static void queue_event(struct zl_ring_client *c, const struct zl_msg *m, int *fds, int nfds)
+{
+	struct zl_ring_event ev = { .kind = m->event_kind, .stream_id = m->stream_id, .data_fd = -1, .page_fd = -1,
+	                            .slot_size = m->slot_size, .slot_count = m->slot_count };
+	if (m->event_kind == ZL_EV_MOVED && nfds == 2 && m->n_fd_roles == 2) {
+		for (int i = 0; i < 2; i++) {
+			if (m->fd_role[i] == ZL_FD_DATA && ev.data_fd < 0) ev.data_fd = fds[i];
+			else if (m->fd_role[i] == ZL_FD_READER_PAGE && ev.page_fd < 0) ev.page_fd = fds[i];
+			else close(fds[i]);
+		}
+	} else close_fds(fds, nfds);
+	if (c->nev == 8) {
+		if (c->evq[0].data_fd >= 0) close(c->evq[0].data_fd);
+		if (c->evq[0].page_fd >= 0) close(c->evq[0].page_fd);
+		memmove(c->evq, c->evq + 1, sizeof(c->evq[0]) * 7);
+		c->nev = 7;
+	}
+	c->evq[c->nev++] = ev;
+}
 
 static uint64_t now_ms(void)
 {
@@ -53,13 +78,12 @@ static int rpc(struct zl_ring_client *c, struct zl_msg_builder *b, const int *sf
 		if (r <= 0) return r < 0 ? -errno : -ETIMEDOUT;
 		uint8_t buf[ZL_MSG_MAX];
 		int got = zl_msg_recv(c->fd, buf, sizeof buf, fds, nfds);
-		if (got == 0) return -ECONNRESET;
+		if (got == 0) { c->dead = 1; return -ECONNRESET; }
 		if (got < 0) return got;
 		int pe = zl_msg_parse(buf, (size_t)got, m);
 		if (pe || (int)m->n_fds != *nfds) { close_fds(fds, *nfds); *nfds = 0; return -EBADMSG; }
 		if (m->type == ZL_MSG_EVENT && m->req_id == 0) {
-			c->ev_pending = 1; c->ev_stream = m->stream_id; c->ev_kind = m->event_kind;
-			close_fds(fds, *nfds); *nfds = 0;
+			queue_event(c, m, fds, *nfds); *nfds = 0;
 			continue;
 		}
 		if (m->req_id != req) { close_fds(fds, *nfds); *nfds = 0; continue; }   /* purane request ka der se aaya jawab */
@@ -198,24 +222,37 @@ int zl_ring_client_ping(struct zl_ring_client *c)
 	return rpc(c, &b, NULL, 0, ZL_MSG_PONG, &m, NULL, NULL, NULL, 0);
 }
 
+int zl_ring_client_next_event(struct zl_ring_client *c, struct zl_ring_event *ev)
+{
+	while (!c->nev && !c->dead) {
+		struct pollfd pf = { c->fd, POLLIN, 0 };
+		if (poll(&pf, 1, 0) != 1) break;
+		uint8_t buf[ZL_MSG_MAX]; int fds[ZL_MSG_MAX_FDS], n = 0;
+		int got = zl_msg_recv(c->fd, buf, sizeof buf, fds, &n);
+		if (got == 0 || (got < 0 && got != -EAGAIN && got != -EINTR)) { c->dead = 1; break; }
+		if (got < 0) break;
+		struct zl_msg m;
+		if (!zl_msg_parse(buf, (size_t)got, &m) && m.type == ZL_MSG_EVENT && (int)m.n_fds == n) queue_event(c, &m, fds, n);
+		else close_fds(fds, n);                 /* bina maange jawab ya kachra: chhodo */
+	}
+	if (c->nev) {
+		*ev = c->evq[0];
+		memmove(c->evq, c->evq + 1, sizeof(c->evq[0]) * (size_t)(c->nev - 1));
+		c->nev--;
+		return 1;
+	}
+	return c->dead ? -ECONNRESET : 0;
+}
+
 int zl_ring_client_poll_event(struct zl_ring_client *c, uint64_t *stream_id, uint32_t *kind)
 {
-	if (!c->ev_pending) {
-		struct pollfd pf = { c->fd, POLLIN, 0 };
-		if (poll(&pf, 1, 0) == 1 && (pf.revents & POLLIN)) {
-			uint8_t buf[ZL_MSG_MAX]; int fds[ZL_MSG_MAX_FDS], n = 0;
-			int got = zl_msg_recv(c->fd, buf, sizeof buf, fds, &n);
-			close_fds(fds, n);
-			struct zl_msg m;
-			if (got > 0 && !zl_msg_parse(buf, (size_t)got, &m) && m.type == ZL_MSG_EVENT) {
-				c->ev_pending = 1; c->ev_stream = m.stream_id; c->ev_kind = m.event_kind;
-			}
-		}
-	}
-	if (!c->ev_pending) return 0;
-	c->ev_pending = 0;
-	if (stream_id) *stream_id = c->ev_stream;
-	if (kind) *kind = c->ev_kind;
+	struct zl_ring_event ev;
+	int r = zl_ring_client_next_event(c, &ev);
+	if (r != 1) return 0;
+	if (ev.data_fd >= 0) close(ev.data_fd);
+	if (ev.page_fd >= 0) close(ev.page_fd);
+	if (stream_id) *stream_id = ev.stream_id;
+	if (kind) *kind = ev.kind;
 	return 1;
 }
 
@@ -224,6 +261,10 @@ int zl_ring_client_fd(const struct zl_ring_client *c) { return c->fd; }
 void zl_ring_client_destroy(struct zl_ring_client *c)
 {
 	if (!c) return;
+	for (int i = 0; i < c->nev; i++) {
+		if (c->evq[i].data_fd >= 0) close(c->evq[i].data_fd);
+		if (c->evq[i].page_fd >= 0) close(c->evq[i].page_fd);
+	}
 	close(c->fd);
 	free(c);
 }

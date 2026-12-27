@@ -6,11 +6,13 @@ zl-ring ZeroLag OS ka "data ka highway" hai: ek producer shared memory ring mein
 
 **Abhi kya bana (27 Dec):** design ke M1-M3. Data plane poora: v2 header layout, sealed memfd, attach checks, bina lock push/pop, overwrite aur DROP_NEWEST, peek, pop_latest, futex/spin/hybrid wait. [Test result](../kernel/qemu/results/2026-12-27-zl-ring.md) (10/10 pass, PC aur QEMU arm64).
 
-**Control socket (M4, 27 Dec):** [`zl_ring_ctl.h`](include/zl_ring_ctl.h): server (broker) jo rings ko node naam se register karta hai, aur client jo `zl_ring_client_open("/hw/gyro")` se seedha `zl_ring_reader` paata hai. TLV protocol [`proto/`](proto/README.md) mein. Har node ki uid/gid policy, cap token hook, dushman clients ke tests ([result](../kernel/qemu/results/2026-12-27-zl-ring-ctl.md), 8/8 pass). Crash handling ka producer wala hissa (M6) aur dmabuf abhi nahi.
+**Control socket (M4, 27 Dec):** [`zl_ring_ctl.h`](include/zl_ring_ctl.h): server (broker) jo rings ko node naam se register karta hai, aur client jo `zl_ring_client_open("/hw/gyro")` se seedha `zl_ring_reader` paata hai. TLV protocol [`proto/`](proto/README.md) mein. Har node ki uid/gid policy, cap token hook, dushman clients ke tests ([result](../kernel/qemu/results/2026-12-27-zl-ring-ctl.md), 8/8 pass). 
+
+**Crash handling (M6, 27 Dec):** app ke liye `zl_stream_open/pop/wait` ([`zl_ring_stream.c`](src/zl_ring_stream.c)): broker mare to backoff ke saath khud reconnect + reopen, producer naya ring banaye (`zl_ring_server_replace_node`) to `EVENT MOVED`, node hataya to `-EPIPE`, aur badlaav ke baad pehle sample pe `ZL_F_DISCONT` ([result](../kernel/qemu/results/2026-12-27-zl-ring-crash.md), 6/6 pass). dmabuf abhi nahi.
 
 ```bash
 cd architecture/ring
-make test     # data plane (10 lakh samples) + control socket tests
+make test     # data plane (10 lakh samples) + control socket + crash tests
 make asan     # AddressSanitizer + UBSan
 make bench    # latency: spin aur futex, 1 kHz
 ```
@@ -20,9 +22,9 @@ QEMU arm64 mein: `architecture/kernel/qemu` se `ZL_TEST=ring ZL_ISOL=2-3 EXTRA="
 **Andar ke folders:**
 
 - [`include/`](include/): public headers ([`zl_ring.h`](include/zl_ring.h), [`zl_ring_hot.h`](include/zl_ring_hot.h))
-- [`src/`](src/): cold path code ([`zl_ring.c`](src/zl_ring.c): create, attach, seals, reader pages; [`zl_ring_server.c`](src/zl_ring_server.c), [`zl_ring_client.c`](src/zl_ring_client.c): control socket)
+- [`src/`](src/): cold path code ([`zl_ring.c`](src/zl_ring.c): create, attach, seals, reader pages; [`zl_ring_server.c`](src/zl_ring_server.c), [`zl_ring_client.c`](src/zl_ring_client.c): control socket; [`zl_ring_stream.c`](src/zl_ring_stream.c): crash ke baad khud judne wala reader)
 - [`proto/`](proto/): control plane TLV protocol ([`zl_ring_proto.h`](proto/zl_ring_proto.h))
-- [`tests/`](tests/): correctness tests ([`zl-ring-test.c`](tests/zl-ring-test.c), [`zl-ring-ctl-test.c`](tests/zl-ring-ctl-test.c))
+- [`tests/`](tests/): correctness tests ([`zl-ring-test.c`](tests/zl-ring-test.c), [`zl-ring-ctl-test.c`](tests/zl-ring-ctl-test.c), [`zl-ring-crash-test.c`](tests/zl-ring-crash-test.c))
 - [`bench/`](bench/): latency benchmark ([`zl-ring-bench.c`](bench/zl-ring-bench.c))
 
 Short design: [`docs/architecture.md`](../../docs/architecture.md), section "Layer 5: zl-ring IPC".

@@ -71,6 +71,9 @@ int  zl_ring_server_create(const struct zl_ring_server_opts *o, struct zl_ring_s
    remove_node ke baad bhi ring ka owner hi destroy kare. */
 int  zl_ring_server_add_node(struct zl_ring_server *s, const char *node, struct zl_ring *ring,
                              uint32_t rate_hz, const struct zl_node_policy *pol);
+/* producer ne naya ring banaya (restart, config badla): node ke har reader ke liye naye ring pe reader page,
+   EVENT MOVED + naye fds, purane ring ke readers free. Naya reader turant active (naye ring ka tail 0 se). */
+int  zl_ring_server_replace_node(struct zl_ring_server *s, const char *node, struct zl_ring *new_ring, uint32_t rate_hz);
 /* node hatao: uske har reader ko EVENT CLOSED, reader pages free */
 int  zl_ring_server_remove_node(struct zl_ring_server *s, const char *node);
 /* poll + kaam. timeout_ms: -1 = jab tak kuch na ho. 0 ya -errno. */
@@ -105,10 +108,45 @@ int  zl_ring_client_open(struct zl_ring_client *c, const char *node, const struc
 int  zl_ring_client_close_stream(struct zl_ring_client *c, uint64_t stream_id, struct zl_ring_reader *rd);
 int  zl_ring_client_stats(struct zl_ring_client *c, uint64_t stream_id, struct zl_ring_stats *st);
 int  zl_ring_client_ping(struct zl_ring_client *c);
-/* server ka EVENT aaya ho to: 1 + stream_id/kind, warna 0 (bina ruke) */
+/* server ka EVENT. MOVED mein naye ring ke fds (caller ke, band karne hain). */
+struct zl_ring_event {
+	uint32_t kind;               /* ZL_EV_CLOSED, ZL_EV_MOVED */
+	uint64_t stream_id;
+	int      data_fd, page_fd;   /* sirf MOVED, warna -1 */
+	uint32_t slot_size, slot_count;
+};
+/* 1 = ek event, 0 = koi nahi (bina ruke), -ECONNRESET = server chala gaya (EOF) */
+int  zl_ring_client_next_event(struct zl_ring_client *c, struct zl_ring_event *ev);
+/* aasaan version: 1 + stream_id/kind (fds band kar deta hai), warna 0 */
 int  zl_ring_client_poll_event(struct zl_ring_client *c, uint64_t *stream_id, uint32_t *kind);
 int  zl_ring_client_fd(const struct zl_ring_client *c);
 void zl_ring_client_destroy(struct zl_ring_client *c);
+
+/* ---------------- zl_stream: crash ke baad khud wapas judne wala reader ----------------
+ *
+ * App ke liye sabse aasaan raasta. Producer/broker mare ya ring badle, app ko kuch nahi karna:
+ *  - EVENT MOVED (producer ne naya ring banaya): naye ring pe chala jaata hai
+ *  - server ka socket band (broker crash, zl-init restart karega): backoff ke saath reconnect + reopen
+ *  - EVENT CLOSED (node jaan bujh ke hataya): -EPIPE, reconnect nahi
+ * Har badlaav ke baad pehle sample pe ZL_F_DISCONT. Recovery pop/wait bulane wale thread mein hoti hai
+ * (wait har check_ms pe socket dekhta hai, kyunki mara producer futex pe kisi ko nahi jagata).
+ */
+struct zl_stream_opts {
+	struct zl_open_opts open;
+	const char *client_name;
+	uint32_t retry_ms;           /* server wapas aane ka kitna intezaar (0 = 5000) */
+	uint32_t check_ms;           /* wait mein socket kitni der pe dekhna (0 = 100) */
+};
+struct zl_stream_stats { uint32_t reconnects, moves; uint64_t samples; };
+
+struct zl_stream;
+int  zl_stream_open(const char *path, const char *node, const struct zl_stream_opts *o, struct zl_stream **out);
+/* >=0 payload bytes; -EAGAIN khaali; -EPIPE node band; -ENOTCONN server retry_ms mein nahi lauta; -EPERM ijazat gayi */
+int  zl_stream_pop(struct zl_stream *s, struct zl_sample_hdr *h, void *buf, size_t cap);
+/* 0 = data (ya ring badla: pop karo); -ETIMEDOUT, -EINTR, -EPIPE, -ENOTCONN, -EPERM */
+int  zl_stream_wait(struct zl_stream *s, uint64_t deadline_ns);
+void zl_stream_get_stats(const struct zl_stream *s, struct zl_stream_stats *st);
+void zl_stream_close(struct zl_stream *s);
 
 #ifdef __cplusplus
 }

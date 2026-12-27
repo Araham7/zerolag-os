@@ -78,6 +78,7 @@ Har phase ke aakhir mein ek gate hai, jo pass hue bina aage nahi badhna. Phase 0
 | `zl-init` watchdog | ho gaya (QEMU TCG): atki service 500 ms mein band, restart niyam laga; DL service ke saath bhi chala, galat kill 0 | [result](architecture/kernel/qemu/results/2026-12-27-zl-init-watchdog.md) |
 | `libzl-ring` pehla hissa (shared memory ring, bina lock) | ho gaya (PC + QEMU arm64): 10/10 tests pass, 4 readers, overwrite/drop policies, futex/spin wait; QEMU TCG 1 kHz spin p50 3.1 µs (emulator number) | [result](architecture/kernel/qemu/results/2026-12-27-zl-ring.md) |
 | zl-ring control socket (M4) | ho gaya (PC + QEMU arm64): TLV protocol, fds `SCM_RIGHTS` se, uid/gid ijazat, dushman clients ke tests (fuzz, spam, bheed), fd leak 0, `kill -9` pe readers 23 ms mein free | [result](architecture/kernel/qemu/results/2026-12-27-zl-ring-ctl.md) |
+| zl-ring crash handling (M6) | ho gaya (PC + QEMU arm64): broker `kill -9` pe app khud wapas judi (gap ~0.4 s, isme 0.2 s restart), naya ring (MOVED) pe bina reconnect, adhoora sample kabhi nahi, 4/4 apps wapas | [result](architecture/kernel/qemu/results/2026-12-27-zl-ring-crash.md) |
 | zl-capd token, `zl-ctl latency`, zl-hwd sim | design ho gaya, code baaki | [`docs/architecture.md`](docs/architecture.md) |
 
 QEMU TCG ke latency number emulator ke hain, kernel ke nahi: TCG se sirf ye pakka hota hai ki config aur boot line sahi kaam karti hai.
