@@ -302,7 +302,7 @@ if [ "$TEST" = ring ]; then
   ZL_TRACE_DIR=/tmp/tr2 zl-audiod --no-mlock --cpu "$B" --fifo 80 --prefill 4 2>/dev/null & Q4=$!
   sleep 1
   echo "-- ek app (zl-play, normal priority, buffer 16 ms) 3 s 440 Hz bajati hai, mic ke saath milke:"
-  zl-play --slots 16 tone 440 3000 -12 & Q5=$!; sleep 1.5
+  ZL_TRACE_DIR=/tmp/tr2 zl-play --slots 16 tone 440 3000 -12 & Q5=$!; sleep 1.5
   grep -E '^(apps|app) ' /run/zl/audio
   wait $Q5; sleep 2.5
   echo "-- zl-audiod halat (5 s):"; grep -E '^(played|xruns|latency_us|wake_us|mixed|apps_total)' /run/zl/audio

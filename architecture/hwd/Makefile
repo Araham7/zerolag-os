@@ -21,7 +21,7 @@ $(B):
 $(B)/zl-hwd: zl-hwd.c $(HWD_SRC) | $(B)
 	$(CC) $(CPPFLAGS) $(CFLAGS) zl-hwd.c $(HWD_SRC) $(LDFLAGS) $(LDLIBS) -o $@
 $(B)/zl-hw: zl-hw.c $(HW_SRC) | $(B)
-	$(CC) $(CPPFLAGS) $(CFLAGS) zl-hw.c $(HW_SRC) $(CAP)/src/zl_cap.c $(RING_SRC) $(LDFLAGS) $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) zl-hw.c $(HW_SRC) $(TRACE)/src/zl_trace.c $(CAP)/src/zl_cap.c $(RING_SRC) $(LDFLAGS) $(LDLIBS) -o $@
 $(B)/zl-hw-test: tests/zl-hw-test.c $(HWD_SRC) | $(B)
 	$(CC) $(CPPFLAGS) $(CFLAGS) tests/zl-hw-test.c $(HWD_SRC) $(CAP)/src/zl_capd.c $(LDFLAGS) $(LDLIBS) -o $@
 test: $(B)/zl-hw-test

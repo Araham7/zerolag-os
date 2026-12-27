@@ -23,7 +23,7 @@ $(B):
 $(B)/zl-audiod: zl-audiod.c $(AUD_SRC) | $(B)
 	$(CC) $(CPPFLAGS) $(CFLAGS) zl-audiod.c $(AUD_SRC) $(LDFLAGS) $(LDLIBS) -o $@
 $(B)/zl-play: zl-play.c $(LIB_SRC) | $(B)
-	$(CC) $(CPPFLAGS) $(CFLAGS) zl-play.c $(LIB_SRC) $(LDFLAGS) $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) zl-play.c $(LIB_SRC) $(TRACE)/src/zl_trace.c $(LDFLAGS) $(LDLIBS) -o $@   # ZL_TRACE_DIR pe app ka ring bhi trace
 $(B)/libzl-audio.a: $(LIB_SRC) | $(B)
 	cd $(B) && $(CC) $(addprefix -I../,$(subst -I,,$(CPPFLAGS))) $(CFLAGS) -c $(addprefix ../,$(LIB_SRC))
 	ar rcs $@ $(B)/zl_audio.o $(B)/zl_hw.o $(B)/zl_ring.o

@@ -34,7 +34,7 @@ zl_audio_play_close(p);
 - **Volume:** app apna (`zl_audio_play_volume(p, -6)`) ya volume control kisi bhi app ka id se (`zl_audio_volume_by_id`, `zl-play volume ID DB`). Mix se pehle, 1 ms ki ramp (click nahi), `-96` dB = mute, `+12` dB tak.
 - Abhi resampling nahi: app ko 48 kHz mono deni hai. Stereo aage.
 
-`zl-play` (CLI): `zl-play tone 440 2000 -12` (2 s, -12 dBFS), `zl-play --volume -6 tone ...`, `zl-play volume ID DB`, `zl-play raw file.s16` ya `... | zl-play raw -` (s16le 48 kHz mono), `--slots N` (buffer ms), `--name`, `--sock`.
+`zl-play` (CLI, libzl-trace ke saath: `ZL_TRACE_DIR` pe app ka ring trace mein, aur `zl-trace stats` app ka push -> pop dikhata hai; buffer 8 ms = p50 ~7.4 ms): `zl-play tone 440 2000 -12` (2 s, -12 dBFS), `zl-play --volume -6 tone ...`, `zl-play volume ID DB`, `zl-play raw file.s16` ya `... | zl-play raw -` (s16le 48 kHz mono), `--slots N` (buffer ms), `--name`, `--sock`.
 
 **Do threads kyun:** mic ka kaam block ho sakta hai (futex wait, zl-hwd crash pe reconnect, token maangna). Speaker thread kabhi block nahi hota: har 1 ms pe fifo se ek block leta hai. Fifo khaali = **xrun** (chup bajta hai, ginti badhti hai, phir se prefill). Fifo `prefill + 4` se zyada bhar jaaye (latency badh rahi) to purane blocks chhode jaate hain.
 

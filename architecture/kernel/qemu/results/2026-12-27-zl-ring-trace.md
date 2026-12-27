@@ -46,4 +46,5 @@ kernel: 31654 events
 ## Kya seekha
 
 - Ab dikhta hai der kis ring pe hai: jaise accel ka push -> pop zyada hai kyunki reader use gyro ke saath padhta hai, ring dheema nahi.
-- Aage: zl-hw CLI aur zl-play mein bhi libzl-trace, taaki har reader dikhe.
+- **Buffer = latency, naap ke:** baad mein zl-play aur zl-hw (PC build) bhi libzl-trace ke saath bane. App ka ring zl-play se zl-audiod tak: PC pe buffer 8 ms ke saath push -> pop p50 7.4 ms, QEMU mein buffer 16 ms ke saath p50 14.3 ms. Jitna ring, utni der: wahi jo design kehta hai.
+- `zl-trace stats` ab us ring ko bhi dikhata hai jiska sirf pop trace mein hai ("push nahi mila: likhne wale ka trace band").

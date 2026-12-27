@@ -112,7 +112,7 @@ ADMINC="-I$ADM/include"
 AUD="$HERE/../../services/audio"
 "${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $HWINC $LOGINC -I"$AUD/include" $ADMINC "$AUD/zl-audiod.c" "$AUD/src/zl_audiod.c" "$ADM/src/zl_admit.c" "$ZLOG/src/zl_log.c" $HWSRC "$CAP/src/zl_cap.c" $RINGSRC -lm -o "$ROOT/usr/bin/zl-audiod"
 "${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $HWINC $LOGINC -I"$AUD/include" $ADMINC "$AUD/tests/zl-audio-test.c" "$AUD/src/zl_audio.c" "$AUD/src/zl_audiod.c" "$ADM/src/zl_admit.c" "$ADM/src/zl_admitd.c" "$ZLOG/src/zl_log.c" "$HWD/src/zl_hwd.c" $HWSRC "$CAP/src/zl_cap.c" "$CAP/src/zl_capd.c" $RINGSRC -lm -o "$ROOT/usr/bin/zl-audio-test"
-"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread -I"$AUD/include" -I"$HWD/include" -I"$RING/include" "$AUD/zl-play.c" "$AUD/src/zl_audio.c" "$HWD/src/zl_hw.c" "$RING/src/zl_ring.c" -lm -o "$ROOT/usr/bin/zl-play"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread -I"$AUD/include" -I"$HWD/include" -I"$RING/include" -I"$TRACE/include" "$AUD/zl-play.c" "$AUD/src/zl_audio.c" "$HWD/src/zl_hw.c" "$RING/src/zl_ring.c" "$TRACE/src/zl_trace.c" -lm -o "$ROOT/usr/bin/zl-play"
 "${CC_PREFIX}strip" "$ROOT/usr/bin/zl-audiod" "$ROOT/usr/bin/zl-audio-test" "$ROOT/usr/bin/zl-play"
 # zl-sensord (architecture/services/sensord/): gyro + accel -> /hw/orientation
 SDD="$HERE/../../services/sensord"

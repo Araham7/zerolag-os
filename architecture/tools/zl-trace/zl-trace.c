@@ -209,7 +209,8 @@ static int cmd_stats(const char *dir)
 		if (E[i].type != ZL_TR_RING_POP) continue;
 		const char *nm = ename(&E[i]); uint64_t key = flow_id(nm, E[i].v);
 		int r = -1; for (int k = 0; k < nr; k++) if (!strcmp(rn[k], nm)) r = k;
-		if (r < 0) continue;                         /* push trace mein nahi (jaise doosre process ka trace band) */
+		if (r < 0 && nr < 64) { r = nr++; rn[r] = nm; rlat[r] = malloc(nE * sizeof(uint64_t) + 8); }   /* sirf pops: likhne wale ka trace band */
+		if (r < 0) continue;
 		rpop[r]++;
 		size_t lo = 0, hi = np;                      /* sabse naya push jo pop se pehle tha */
 		while (lo < hi) { size_t m = (lo + hi) / 2; if (P[m].key < key) lo = m + 1; else hi = m; }
@@ -222,7 +223,7 @@ static int cmd_stats(const char *dir)
 		size_t n = rlatn[r];
 		if (n) qsort(rlat[r], n, 8, cmp_u64);
 		printf("%-30s %8zu %8zu %10.1f %10.1f %10.1f%s\n", rn[r] + (strncmp(rn[r], "ring ", 5) ? 0 : 5), rpush[r], rpop[r],
-		       n ? rlat[r][n / 2] / 1e3 : 0, n ? rlat[r][n * 99 / 100] / 1e3 : 0, n ? rlat[r][n - 1] / 1e3 : 0, rpop[r] ? "" : "  (pop nahi mila: kisi ne nahi padha, ya padhne wale ka trace band)");
+		       n ? rlat[r][n / 2] / 1e3 : 0, n ? rlat[r][n * 99 / 100] / 1e3 : 0, n ? rlat[r][n - 1] / 1e3 : 0, !rpush[r] ? "  (push nahi mila: likhne wale ka trace band)" : rpop[r] ? "" : "  (pop nahi mila: kisi ne nahi padha, ya padhne wale ka trace band)");
 		free(rlat[r]);
 	}
 	free(P);
