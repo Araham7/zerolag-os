@@ -53,6 +53,10 @@ struct zl_node_policy {
 typedef int (*zl_authorize_fn)(void *ctx, const struct zl_peer *peer, const char *node, uint32_t rate_hz, int token_fd,
                                char *reason, size_t reason_cap);
 
+/* optional hook: OPEN ke rate ke hisaab se ring chuno (jaise zl-hwd: 1 kHz gyro ka 100 Hz wala ring).
+   *got_rate mein jo rate milega. NULL = mana (ERANGE). Hook ke bina node ka apna ring. */
+typedef struct zl_ring *(*zl_select_ring_fn)(void *ctx, const char *node, uint32_t rate_hz, uint32_t *got_rate);
+
 struct zl_ring_server_opts {
 	const char     *path;            /* socket file, jaise /run/zl/hw.sock */
 	const char     *name;            /* HELLO_ACK mein SERVER_NAME */
@@ -61,6 +65,8 @@ struct zl_ring_server_opts {
 	uint32_t        hello_timeout_ms;/* 0 = 1000 */
 	zl_authorize_fn authorize;
 	void           *auth_ctx;
+	zl_select_ring_fn select_ring;
+	void           *select_ctx;
 };
 
 struct zl_ring_server_stats {

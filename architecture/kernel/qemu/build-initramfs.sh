@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# build-initramfs.sh: chhota busybox initramfs, jisme static cyclictest + hackbench + zl-dltest + zl-rtsetup + zl-ring test/bench/control-socket test + zl-capd hain.
+# build-initramfs.sh: chhota busybox initramfs, jisme static cyclictest + hackbench + zl-dltest + zl-rtsetup + zl-ring test/bench/control-socket test + zl-capd + zl-hwd/zl-hw hain.
 # Output: $WORK/initramfs.cpio.gz
 set -euo pipefail
 
@@ -81,6 +81,15 @@ CAPINC="-I$CAP/include -I$RING/include -I$RING/proto"
 "${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static $CAPINC "$CAP/zl-cap.c" "$CAP/src/zl_cap.c" "$RING/proto/zl_ring_proto.c" -o "$ROOT/usr/bin/zl-cap"
 "${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $CAPINC "$CAP/tests/zl-cap-test.c" "$CAP/src/zl_cap.c" "$CAP/src/zl_capd.c" $RINGSRC -o "$ROOT/usr/bin/zl-cap-test"
 "${CC_PREFIX}strip" "$ROOT/usr/bin/zl-capd" "$ROOT/usr/bin/zl-cap" "$ROOT/usr/bin/zl-cap-test"
+# zl-hwd + zl-hw (architecture/hwd/): /hw tree, sim board ke nakli sensors
+HWD="$HERE/../../hwd"
+HWINC="-I$HWD/include $CAPINC"
+HWSRC="$HWD/src/zl_hw.c $HWD/src/hwmap.c"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $HWINC "$HWD/zl-hwd.c" "$HWD/src/zl_hwd.c" $HWSRC "$CAP/src/zl_cap.c" $RINGSRC -lm -o "$ROOT/usr/bin/zl-hwd"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $HWINC "$HWD/zl-hw.c" $HWSRC "$CAP/src/zl_cap.c" $RINGSRC -lm -o "$ROOT/usr/bin/zl-hw"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $HWINC "$HWD/tests/zl-hw-test.c" "$HWD/src/zl_hwd.c" $HWSRC "$CAP/src/zl_cap.c" "$CAP/src/zl_capd.c" $RINGSRC -lm -o "$ROOT/usr/bin/zl-hw-test"
+"${CC_PREFIX}strip" "$ROOT/usr/bin/zl-hwd" "$ROOT/usr/bin/zl-hw" "$ROOT/usr/bin/zl-hw-test"
+cp "$HERE/../../boards/sim/hwmap.toml" "$ROOT/etc/zl/hwmap.toml"
 
 ( cd "$ROOT" && find . -print0 | cpio --null -o -H newc --owner root:root 2>/dev/null ) | gzip -9 > "$WORK/initramfs.cpio.gz"
 ls -lh "$WORK/initramfs.cpio.gz"

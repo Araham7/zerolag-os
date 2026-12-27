@@ -32,7 +32,7 @@ struct node {
 	struct zl_node_policy pol;
 };
 
-struct stream { int used, started; uint64_t id; int node; uint32_t idx; };
+struct stream { int used, started; uint64_t id; int node; uint32_t idx; struct zl_ring *ring; };
 
 struct client {
 	int fd, pidfd, hello;
@@ -47,6 +47,7 @@ struct zl_ring_server {
 	char path[108], name[ZL_NAME_MAX + 1];
 	uint32_t max_clients, hello_ms;
 	zl_authorize_fn authorize; void *auth_ctx;
+	zl_select_ring_fn select_ring; void *select_ctx;
 	struct node nodes[ZL_CTL_MAX_NODES];
 	struct client *cl;          /* max_clients entries, fd -1 = khaali */
 	uint64_t next_stream;
@@ -76,6 +77,7 @@ int zl_ring_server_create(const struct zl_ring_server_opts *o, struct zl_ring_se
 	if (s->max_clients > ZL_CTL_HARD_CLIENTS) s->max_clients = ZL_CTL_HARD_CLIENTS;
 	s->hello_ms = o->hello_timeout_ms ? o->hello_timeout_ms : ZL_CTL_DEFAULT_HELLO_MS;
 	s->authorize = o->authorize; s->auth_ctx = o->auth_ctx;
+	s->select_ring = o->select_ring; s->select_ctx = o->select_ctx;
 	snprintf(s->path, sizeof s->path, "%s", o->path);
 	snprintf(s->name, sizeof s->name, "%s", o->name && o->name[0] ? o->name : "zl-ring");
 	s->cl = calloc(s->max_clients, sizeof(struct client));
@@ -168,7 +170,7 @@ static void free_stream(struct zl_ring_server *s, struct stream *st)
 {
 	if (!st->used) return;
 	struct node *n = &s->nodes[st->node];
-	if (n->used) { zl_ring_reader_free(n->ring, st->idx); n->readers--; }
+	if (n->used && st->ring) { zl_ring_reader_free(st->ring, st->idx); n->readers--; }
 	memset(st, 0, sizeof *st);
 }
 
@@ -203,7 +205,7 @@ int zl_ring_server_replace_node(struct zl_ring_server *s, const char *node, stru
 		for (int k = 0; c->fd >= 0 && k < ZL_CTL_MAX_STREAMS; k++) {
 			struct stream *st = &c->st[k];
 			if (!st->used || st->node != ni) continue;
-			zl_ring_reader_free(old, st->idx);   /* purane ring ka reader page */
+			zl_ring_reader_free(st->ring ? st->ring : old, st->idx);   /* purane ring ka reader page */
 			int pfd; uint32_t idx;
 			struct zl_msg_builder b;
 			if (zl_ring_reader_alloc(new_ring, n->pol.reliable ? ZL_RD_RELIABLE : 0, &pfd, &idx)) {
@@ -215,7 +217,7 @@ int zl_ring_server_replace_node(struct zl_ring_server *s, const char *node, stru
 				if (send_msg(s, c, &b, NULL, 0)) break;
 				continue;
 			}
-			st->idx = idx; st->started = 1;
+			st->idx = idx; st->started = 1; st->ring = new_ring;
 			zl_ring_reader_activate(new_ring, idx);   /* naya ring: tail 0 hi sahi hai */
 			zl_mb_init(&b, ZL_MSG_EVENT, 0, 2);
 			zl_mb_u64(&b, ZL_T_STREAM_ID, st->id);
@@ -311,6 +313,7 @@ static void on_open(struct zl_ring_server *s, struct client *c, const struct zl_
 			return;
 		}
 	}
+	uint32_t rate = m->rate_hz ? m->rate_hz : n->rate_hz;
 	if (m->rate_hz > n->rate_hz) {
 		s->stats.open_errors++;
 		send_error(s, c, rq, ERANGE, "%s ka rate %u Hz hai, %u Hz nahi mil sakta", n->name, n->rate_hz, m->rate_hz); return;
@@ -322,13 +325,20 @@ static void on_open(struct zl_ring_server *s, struct client *c, const struct zl_
 	if (n->readers >= n->pol.max_readers) {
 		s->stats.open_errors++; send_error(s, c, rq, EBUSY, "%s ke %u readers bhar gaye", n->name, n->pol.max_readers); return;
 	}
+	struct zl_ring *ring = n->ring;
+	if (s->select_ring) {                    /* rate ke hisaab se ring (jaise zl-hwd ka decimation) */
+		uint32_t got = rate;
+		ring = s->select_ring(s->select_ctx, n->name, rate, &got);
+		if (!ring) { s->stats.open_errors++; send_error(s, c, rq, ERANGE, "%s pe %u Hz ka ring nahi bana", n->name, rate); return; }
+		rate = got;
+	}
 	int pfd; uint32_t idx;
-	int e = zl_ring_reader_alloc(n->ring, n->pol.reliable ? ZL_RD_RELIABLE : 0, &pfd, &idx);
+	int e = zl_ring_reader_alloc(ring, n->pol.reliable ? ZL_RD_RELIABLE : 0, &pfd, &idx);
 	if (e) { s->stats.open_errors++; send_error(s, c, rq, e == -ENOSPC ? EBUSY : -e, "reader page nahi bana"); return; }
-	st->used = 1; st->started = 0; st->id = s->next_stream++; st->node = ni; st->idx = idx;
+	st->used = 1; st->started = 0; st->id = s->next_stream++; st->node = ni; st->idx = idx; st->ring = ring;
 	n->readers++;
 
-	const struct zl_ring_hdr *h = n->ring->hdr;
+	const struct zl_ring_hdr *h = ring->hdr;
 	struct zl_msg_builder b;
 	zl_mb_init(&b, ZL_MSG_OPEN_ACK, rq, 2);
 	zl_mb_u64(&b, ZL_T_STREAM_ID, st->id);
@@ -336,13 +346,13 @@ static void on_open(struct zl_ring_server *s, struct client *c, const struct zl_
 	zl_mb_u32(&b, ZL_T_SLOT_SIZE, h->slot_size);
 	zl_mb_u32(&b, ZL_T_SLOT_COUNT, h->slot_count);
 	zl_mb_u32(&b, ZL_T_POLICY, h->policy);
-	zl_mb_u32(&b, ZL_T_RATE_HZ, n->rate_hz);
+	zl_mb_u32(&b, ZL_T_RATE_HZ, rate);
 	zl_mb_u32(&b, ZL_T_SAMPLE_FORMAT, h->sample_format);
 	zl_mb_u32(&b, ZL_T_CLOCK_ID, h->clock_id);
 	zl_mb_u64(&b, ZL_T_SCHEMA_HASH, h->schema_hash);
 	uint32_t roles[2] = { ZL_FD_DATA, ZL_FD_READER_PAGE };
 	zl_mb_u32list(&b, ZL_T_FD_ROLE, roles, 2);
-	int fds[2] = { zl_ring_data_fd(n->ring), pfd };
+	int fds[2] = { zl_ring_data_fd(ring), pfd };
 	send_msg(s, c, &b, fds, 2);
 }
 
@@ -413,7 +423,7 @@ static void on_message(struct zl_ring_server *s, struct client *c)
 	case ZL_MSG_START:
 		if (!ZL_HAS(&m, ZL_T_STREAM_ID) || !(st = find_stream(c, m.stream_id))) { send_error(s, c, m.req_id, ENOENT, "stream nahi"); break; }
 		if (st->started) { send_error(s, c, m.req_id, EALREADY, "stream pehle se chalu"); break; }
-		zl_ring_reader_activate(s->nodes[st->node].ring, st->idx);
+		zl_ring_reader_activate(st->ring, st->idx);
 		st->started = 1;
 		zl_mb_init(&b, ZL_MSG_START_ACK, m.req_id, 0);
 		zl_mb_u64(&b, ZL_T_STREAM_ID, st->id);
@@ -428,7 +438,7 @@ static void on_message(struct zl_ring_server *s, struct client *c)
 		break;
 	case ZL_MSG_STATS_REQ: {
 		if (!ZL_HAS(&m, ZL_T_STREAM_ID) || !(st = find_stream(c, m.stream_id))) { send_error(s, c, m.req_id, ENOENT, "stream nahi"); break; }
-		struct zl_ring *ring = s->nodes[st->node].ring;
+		struct zl_ring *ring = st->ring;
 		const struct zl_reader_page *pg = ring->rpage[st->idx];
 		zl_mb_init(&b, ZL_MSG_STATS, m.req_id, 0);
 		zl_mb_u64(&b, ZL_T_STREAM_ID, st->id);

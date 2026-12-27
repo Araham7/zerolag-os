@@ -12,6 +12,8 @@ zl-ring ZeroLag OS ka "data ka highway" hai: ek producer shared memory ring mein
 
 **Ijazat ke tokens (M5, 27 Dec):** node pe `require_token = 1` ho to OPEN ke saath zl-capd ka token chahiye; [`services/cap/`](../services/cap/README.md) ka `zl_cap_ring_authorize` hook ke roop mein, aur revoke pe `zl_ring_server_revoke()` + `EVENT REVOKED` (`zl_stream` ko `-EPERM`) ([result](../kernel/qemu/results/2026-12-27-zl-capd.md)).
 
+**Rate ke hisaab se ring (27 Dec):** `zl_ring_server_opts.select_ring` optional hook: OPEN ke rate se ring chuno (stream apna ring yaad rakhta hai). zl-hwd isse ek node ke kam-rate (decimated) ring deta hai; hook ke bina pehle jaisa node ka ek ring. Hook `NULL` de to app ko `ERANGE` ([`../hwd/`](../hwd/README.md)).
+
 ```bash
 cd architecture/ring
 make test     # data plane (10 lakh samples) + control socket + crash tests
