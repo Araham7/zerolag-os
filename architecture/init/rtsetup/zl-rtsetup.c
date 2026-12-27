@@ -290,7 +290,8 @@ static void step_status(const cpu_set_t *rt)
 		if (!CPU_ISSET(c, rt)) continue;
 		snprintf(p, sizeof(p), "%s/%s%d/cpuset.cpus.partition", cgroot, prefix, c);
 		if (read_str(p, v, sizeof(v))) snprintf(v, sizeof(v), "(nahi hai)");
-		LOG("info", "%s%d partition: %s", prefix, c, v);
+		if (strcmp(v, "root")) FAIL("%s%d partition: %s", prefix, c, v);
+		else OK("%s%d partition: root", prefix, c);
 	}
 	snprintf(p, sizeof(p), "%s/cpuset.cpus.effective", cgroot);
 	read_str(p, v, sizeof(v));

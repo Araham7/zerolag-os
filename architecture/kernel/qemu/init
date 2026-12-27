@@ -20,15 +20,20 @@
 #                                  FIFO thread kitna late jaagta hai (akela / lambe DL / chhote DL / doosra CPU)
 #   zl.rtsetup=1                -> partition aur hkfix shell ki jagah asli program zl-rtsetup se
 #                                  (architecture/init/rtsetup/), sirf root partition ke liye
+#   zl.test=initcheck           -> zl-init (PID 1) ka test: PID 1 kaun, boot log, orphan processes
+#                                  saaf hote hain ya nahi, phir exit 3 (zl-init zl.respawn se dobara chalata hai)
 #   zl.hkfix=1                  -> partition ke baad unbound kernel threads aur workqueue ko
 #                                  housekeeping CPUs pe bhejo (noise aur part test)
-mount -t proc proc /proc
-mount -t sysfs sys /sys
-mount -t devtmpfs dev /dev 2>/dev/null
-mount -t tmpfs tmp /tmp
-mkdir -p /dev/shm && mount -t tmpfs shm /dev/shm   # cyclictest ko shm_open chahiye
-mount -t debugfs none /sys/kernel/debug 2>/dev/null
-mount -t tracefs none /sys/kernel/tracing 2>/dev/null
+# PID 1 khud hai to mounts yahan; zl-init (rdinit=/sbin/zl-init zl.run=/init) ke neeche
+# chal rahe hain to zl-init pehle hi mount kar chuka hota hai, tab ye chhod do.
+mp() { mkdir -p "$3"; mountpoint -q "$3" || mount -t "$1" "$2" "$3" 2>/dev/null; }
+mp proc proc /proc
+mp sysfs sys /sys
+mp devtmpfs dev /dev
+mp tmpfs tmp /tmp
+mp tmpfs shm /dev/shm           # cyclictest ko shm_open chahiye
+mp debugfs none /sys/kernel/debug
+mp tracefs none /sys/kernel/tracing
 
 TEST=baseline; DUR=30; CPUS=; HK=; PART=; HKFIX=0; RTSETUP=0
 DLSPEC=audio1:2000:10000:10000:1500,audio2:2000:10000:10000:1500,touch:300:1000:1000:200
@@ -128,7 +133,11 @@ kt_report() {
 }
 # RT setup: zl.rtsetup=1 + root partition pe asli program, warna shell wala tareeka
 rt_setup() {
-  if [ "$RTSETUP" = 1 ] && [ "$1" = root ]; then
+  if [ "$RTSETUP" = 1 ] && [ "$1" = root ] && [ "$(cat /proc/1/comm)" = zl-init ] \
+     && [ "$(cat $CG/zl.rt$(cpulist "$CPUS" | head -1)/cpuset.cpus.partition 2>/dev/null)" = root ]; then
+    echo "zl-init (PID 1) ne boot pe RT setup kar diya, sirf check:"
+    zl-rtsetup --rt "$CPUS" --hk "$HK" --check; echo "zl-rtsetup exit: $?"
+  elif [ "$RTSETUP" = 1 ] && [ "$1" = root ]; then
     zl-rtsetup --rt "$CPUS" --hk "$HK"; echo "zl-rtsetup exit: $?"
   else
     part_make $1
@@ -156,6 +165,26 @@ hk_fix() {
   iq=0; for f in /proc/irq/[0-9]*/smp_affinity_list; do echo "$HK" > $f 2>/dev/null && iq=$((iq+1)); done
   echo "hk_fix: workqueue cpumask=$(cat /sys/devices/virtual/workqueue/cpumask), kthreads housekeeping pe bheje: $ok, mana: $bad, IRQs bheje: $iq"
 }
+
+if [ "$TEST" = initcheck ]; then
+  n=$(( $(cat /run/zl/runs 2>/dev/null || echo 0) + 1 )); echo $n > /run/zl/runs
+  echo; echo "===== zl-init check, run $n ====="
+  echo "PID 1: $(cat /proc/1/comm), ye script: pid $$, parent $PPID"
+  echo "-- /run/zl/boot.log:"; cat /run/zl/boot.log
+  # orphan banao: beech wala sh turant exit, uska bachcha (sleep) PID 1 ka ho jaata hai
+  # /proc/PID/stat = "pid (naam) state ppid ...": PID 1 ke bachche gino (busybox mein sleep ka naam
+  # bhi "sh" ho sakta hai, isliye naam se nahi, ginti ke farak se)
+  kids1() { grep -lE '^[0-9]+ \(.*\) [RSD] 1 ' /proc/[0-9]*/stat 2>/dev/null | wc -l; }
+  k0=$(kids1)
+  for i in 1 2 3 4 5; do sh -c 'sleep 3 & exit 0'; done
+  k1=$(kids1)
+  echo "PID 1 ke bachche: pehle $k0, orphan banne ke baad $k1 (naye orphans: $((k1 - k0)))"
+  sleep 5
+  echo "RESULT orphans khatam hone ke baad: PID 1 ke bachche $(kids1), zombies $(grep -l ') Z ' /proc/[0-9]*/stat 2>/dev/null | wc -l)"
+  zl-rtsetup --rt "$CPUS" --check | grep -E 'partition|done|FAIL'
+  echo "exit 3 (zl-init ko dobara chalana ya power off karna chahiye)"
+  exit 3
+fi
 
 if [ "$TEST" = dl ]; then
   hk_default

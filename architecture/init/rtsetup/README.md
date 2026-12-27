@@ -19,7 +19,7 @@ flowchart TB
 ```bash
 zl-rtsetup --rt 2-3                 # housekeeping = baaki online CPUs
 zl-rtsetup --rt 6-7 --hk 0-3 --irq 112:6   # phone: audio IRQ 112 RT CPU 6 pe
-zl-rtsetup --rt 2-3 --check         # kuch mat badlo, sirf halat
+zl-rtsetup --rt 2-3 --check         # kuch mat badlo, sirf halat (partition root nahi = FAIL, exit 1)
 zl-rtsetup --rt 2-3 --undo          # partitions hatao
 ```
 
@@ -41,7 +41,7 @@ QEMU test initramfs isse khud banata hai ([`../../kernel/qemu/build-initramfs.sh
 
 ## Aage
 
-- zl-init (PID 1) mein ise function ki tarah jodna, aur RT CPU list board ke `hwmap.toml` se lena
+- ~~zl-init se chalana~~: ho gaya, [`zl-init`](../zl-init/README.md) boot pe `zl.rt=` se ise chalata hai. Aage: RT CPU list board ke `hwmap.toml` se lena
 - driver load ke baad naye IRQs ke liye zl-hwd se dobara `--irq` chalana
 
 Wapas: [init/](../README.md)

@@ -304,7 +304,7 @@ restart = "always"
 **Kaise banana hai:**
 
 0. ~~RT CPU setup~~: ho gaya, [`zl-rtsetup`](../architecture/init/rtsetup/README.md) (C, ek file): partitions, workqueue/kernel threads/IRQ housekeeping pe, har kadam check, galti pe exit 1. QEMU mein teeno RT test iske saath wahi nateeje ([result](../architecture/kernel/qemu/results/2026-12-27-zl-rtsetup.md)). zl-init ise Phase 1 mein chalayega.
-1. Pehle ek 200 line ka init: mounts, ek shell spawn, zombie reaping. Initramfs mein `/init` ki jagah lagao.
+1. ~~Pehle ek 200 line ka init~~: ho gaya, [`zl-init`](../architecture/init/zl-init/README.md) (C, ~260 line): mounts, boot pe `zl-rtsetup` (`zl.rt=`), main program (`zl.run=`), signalfd se har bachcha saaf, `zl.respawn`, SIGTERM/SIGINT pe power off/reboot, boot log `/run/zl/boot.log`. QEMU mein PID 1 ke roop mein boot: 5 orphans saaf, 0 zombie, galat boot line pe bhi boot chala, DL test wahi nateeje ([result](../architecture/kernel/qemu/results/2026-12-27-zl-init.md)).
 2. TOML parser (chhota, jaise `tomlc99`) ya apna simple key=value format.
 3. cgroup banane aur `cpuset` likhne ka code.
 4. `sched_setattr` wrapper (glibc mein seedha function nahi hai, `syscall(SYS_sched_setattr, ...)` se).
@@ -787,7 +787,7 @@ zerolag-os/                   # main repo
   kernel/
     zl-base.config
     patches/                  # kernel repo ki patch series ki copy, review ke liye
-  init/                       # zl-init (PID 1) + zlctl + rtsetup/ (zl-rtsetup)
+  init/                       # zl-init/ (PID 1) + rtsetup/ (zl-rtsetup) + zlctl
   hwd/                        # zl-hwd + backends/{iio,gpiod,evdev,alsa,drm,v4l2,dsp,sim}
   ring/                       # libzlring (header-only hot path)
   compositor/                 # zl-compositor + zl-display protocol
@@ -844,9 +844,9 @@ flowchart TB
 
 **Har phase mein kya karna hai:**
 
-1. **Phase 0 (laptop):** `libzlring` aur uske tests; `zl-init` ko `qemu-system-aarch64 -M virt` pe ek RT kernel ke saath boot karo; `zl-hwd` ka `sim` backend aur `zlhw` CLI. Isme phone ki zaroorat bilkul nahi.
+1. **Phase 0 (laptop):** `libzlring` aur uske tests; `zl-init` ko `qemu-system-aarch64 -M virt` pe ek RT kernel ke saath boot karo (pehla version ho gaya, 27 Dec); `zl-hwd` ka `sim` backend aur `zlhw` CLI. Isme phone ki zaroorat bilkul nahi.
 2. **Phase 1 (phone bring-up):** phone lo aur bootloader unlock karo. postmarketOS ka kernel config aur DTS ek reference ki tarah padho (copy nahi, samajhne ke liye). `fastboot boot` se mainline kernel + initramfs, USB `ttyGS0` console.
-3. **Phase 2 (RT kernel):** `zl/7.3.y` branch, config fragments, command line, `zl-rtpm`. cyclictest aur rtla se numbers. (QEMU mein pehle se ho gaya: branch, `zl-base.config`, RT cores ki command line, osnoise/timerlat test, SCHED\_DEADLINE test, har RT CPU ka `root` cpuset partition (alag DL hisaab), partition ke saath noise check aur background kaam housekeeping pe, IRQ thread + DL ek CPU pe ka test, aur ye setup C program `zl-rtsetup` mein. Phone pe numbers aur `zl-rtpm` baaki.)
+3. **Phase 2 (RT kernel):** `zl/7.3.y` branch, config fragments, command line, `zl-rtpm`. cyclictest aur rtla se numbers. (QEMU mein pehle se ho gaya: branch, `zl-base.config`, RT cores ki command line, osnoise/timerlat test, SCHED\_DEADLINE test, har RT CPU ka `root` cpuset partition (alag DL hisaab), partition ke saath noise check aur background kaam housekeeping pe, IRQ thread + DL ek CPU pe ka test, ye setup C program `zl-rtsetup` mein, aur `zl-init` PID 1 jo boot pe ise chalata hai. Phone pe numbers aur `zl-rtpm` baaki.)
 4. **Phase 3 (rootfs + init):** Buildroot external tree, rootfs userdata pe, zl-init PID 1. U-Boot wala Option B yahin lagao.
 5. **Phase 4 (drivers + /hw):** order: GPIO, touch, panel (`modetest`), sensors, audio. Har driver ke baad `hwmap.toml` mein entry aur `zlhw stream` test.
 6. **Phase 5 (display):** compositor ka chhota version, touch dot demo, frame timestamps, photodiode + ESP32 rig.

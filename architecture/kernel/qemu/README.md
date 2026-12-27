@@ -26,6 +26,7 @@ flowchart LR
 | [`build-kernel.sh`](build-kernel.sh) | zl-kernel shallow clone, defconfig + fragment merge, har option check, `Image` build |
 | [`build-initramfs.sh`](build-initramfs.sh) | busybox 1.36.1, rt-tests 2.5 (cyclictest, hackbench), libnuma 2.0.18, aur apna `zl-dltest`, sab static arm64, phir `initramfs.cpio.gz` |
 | [`zl-dltest.c`](zl-dltest.c) | apna SCHED_DEADLINE test: periodic DL tasks (miss, lateness, overrun), admission, pin, CPU hog, aur `irq`: IRQ thread jaisa FIFO thread ki wake latency |
+| [`../../init/zl-init/zl-init.c`](../../init/zl-init/zl-init.c) | PID 1, initramfs mein `/sbin/zl-init` (`ZL_INIT=1`) |
 | [`../../init/rtsetup/zl-rtsetup.c`](../../init/rtsetup/zl-rtsetup.c) | RT CPUs ka boot setup (zl-init ka hissa), initramfs mein `/usr/bin/zl-rtsetup` |
 | [`init`](init) | initramfs ka `/init`: RT check, cyclictest idle, phir cyclictest + hackbench load, phir poweroff. `zl.test=noise` pe osnoise + timerlat, `zl.test=dl` pe SCHED_DEADLINE test, `zl.test=part` pe har RT CPU ka alag cpuset partition aur DL test, `zl.test=irq` pe FIFO IRQ thread + DL task ek CPU pe |
 | [`run-qemu.sh`](run-qemu.sh) | `qemu-system-aarch64 -M virt`, arm64 host pe KVM, warna TCG; log `qemu-boot.log` mein. `ZL_ISOL` se RT cores ki boot line |
@@ -63,6 +64,8 @@ Kaam ke variables (sab optional):
 - `ZL_TEST=part`: har RT CPU ka apna cpuset partition, per-CPU DL test (neeche dekho). `ZL_PART=isolated` se partition type badlo (default `root`)
 - `ZL_PART=root` ke saath `ZL_TEST=noise`: noise test se pehle har RT CPU ka partition banta hai, aur load `taskset` ke bina chalta hai (cpuset use RT CPUs se door rakhe)
 - `ZL_TEST=irq`: audio IRQ thread jaisa FIFO thread aur DL tasks ek RT CPU pe (neeche dekho)
+- `ZL_INIT=1`: PID 1 shell `/init` nahi, apna [`zl-init`](../../init/zl-init/README.md) (`rdinit=/sbin/zl-init zl.run=/init`, `ZL_ISOL` ho to `zl.rt`/`zl.hk` bhi). Test script uska main program ban jaata hai
+- `ZL_TEST=initcheck`: zl-init ka test (PID 1 kaun, boot log, orphans saaf hote hain, exit 3). `EXTRA="zl.respawn=N"` se respawn. [result](results/2026-12-27-zl-init.md)
 - `EXTRA="zl.rtsetup=1"`: `root` partition + housekeeping fix shell ki jagah asli program [`zl-rtsetup`](../../init/rtsetup/README.md) se (part, noise, irq test). [result](results/2026-12-27-zl-rtsetup.md)
 - `EXTRA="zl.hkfix=1"`: partition ke baad unbound workqueue, unbound kernel threads aur IRQs housekeeping CPUs pe (noise aur part test)
 - `EXTRA="..."`: kernel cmdline mein aur cheezein
