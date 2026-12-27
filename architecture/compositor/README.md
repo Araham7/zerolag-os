@@ -8,7 +8,7 @@ Araham ne teeno toolkit chune, ek ke baad ek, sab isi compositor ke upar:
 
 1. **zl-ui (apna, C mein):** pehle. System UI (launcher, status bar, settings) isi se.
 2. **LVGL:** doosra. zl-compositor ka ek client backend, taaki taiyaar touch widgets bhi chal sakein.
-3. **Qt / Flutter:** teesra. Iske liye ek Wayland bridge banega. Laptop/QEMU mein software rendering, phone pe Adreno GPU (Mesa freedreno).
+3. **Qt / Flutter:** teesra. Araham ne (2026-12-27) seedha plugin chuna, Wayland bridge nahi: Qt ke liye QPA plugin, Flutter ke liye apna embedder, dono seedha zl-display pe. Laptop/QEMU mein software rendering, phone pe Adreno GPU (Mesa freedreno).
 
 Laptop pe GPU ki zaroorat nahi: QEMU ka virtio-gpu sirf screen deta hai, pixel CPU se likhe jaate hain. GPU wali baat phone (SDM845 ka Adreno 630) ke liye hai, baad mein.
 
@@ -43,7 +43,8 @@ flowchart TB
 | zl-ui toolkit v0 (`libzl-ui`): text, label, button, slider, toggle, column layout | ho gaya (QEMU TCG): Settings screen touch se chali, touch->app->flip p50 12.5 ms | [`ui/`](ui/README.md), [result](qemu/results/2026-12-27-zl-ui.md) | |
 | LVGL 9.6.1 zl-display ke app ki tarah (`zl-lvgl`) | ho gaya (QEMU TCG): slider, switch, button touch se; touch->app->flip p50 15.0 ms | [`lvgl/`](lvgl/README.md), [result](qemu/results/2026-12-27-lvgl.md) |
 | Boot splash: `--splash` logo pehle frame se, kernel console screen se hata | ho gaya (QEMU TCG): black -> logo -> app, koi flicker nahi | [result](qemu/results/2026-12-27-boot-splash.md), [logo](../../docs/logo.md) |
-| Wayland bridge (Qt/Flutter) | baaki (agla kadam, Araham se poochh ke) | |
+| Qt 6 seedha zl-display pe (`qzldisplay` QPA plugin) | ho gaya (QEMU TCG): Qt Widgets Settings touch se, p50 25.6 ms | [`qt/`](qt/README.md), [result](qemu/results/2026-12-27-qt.md) |
+| Flutter seedha zl-display pe (apna embedder) | baaki (agla kadam) | | |
 
 ## Folders
 
@@ -54,6 +55,7 @@ flowchart TB
 - [`protocol/`](protocol/README.md): zl-display protocol, `libzl-display`, aur `zl-display-demo` app.
 - [`ui/`](ui/README.md): zl-ui toolkit (`libzl-ui`) aur `zl-ui-demo` app.
 - [`lvgl/`](lvgl/README.md): LVGL ko zl-display pe chalane wala `zl-lvgl` app.
+- [`qt/`](qt/README.md): Qt 6 ka `qzldisplay` QPA plugin aur `zl-qt-demo`.
 - [`render/`](render/)
 
 Pura design: [`docs/architecture.md`](../../docs/architecture.md), section "Layer 6: zl-compositor (display + input)".

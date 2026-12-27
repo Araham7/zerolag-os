@@ -35,7 +35,8 @@ int  zl_surface_create(struct zl_display *d, struct zl_surface *s, int x, int y,
 uint32_t *zl_surface_buffer(struct zl_surface *s, int *idx);
 int  zl_surface_commit(struct zl_display *d, struct zl_surface *s, int idx,
                        int dx, int dy, uint32_t dw, uint32_t dh, uint64_t input_ts_ns);
-/* Jo messages aa chuke hain unhe padho (non-blocking). -1 = compositor chala gaya. */
+/* Jo messages aa chuke hain unhe padho (non-blocking). -1 = compositor chala gaya.
+ * s NULL ho sakta hai (abhi surface nahi bani): tab sirf INPUT callback. */
 int  zl_display_dispatch(struct zl_display *d, struct zl_surface *s, const struct zl_display_events *ev);
 void zl_display_close(struct zl_display *d, struct zl_surface *s);
 

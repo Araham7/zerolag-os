@@ -71,7 +71,8 @@ Har phase ke aakhir mein ek gate hai, jo pass hue bina aage nahi badhna. Phase 0
 | LVGL 9.6.1 tumhare compositor pe (`zl-lvgl`) | ho gaya (QEMU TCG): wahi Settings test, touch->app->flip p50 15.0 ms | [lvgl](architecture/compositor/lvgl/README.md), [result](architecture/compositor/qemu/results/2026-12-27-lvgl.md) |
 | **zerolag-ui**: apna poora UI toolkit (LVGL jaisa, bina kisi ke code ke), alag repo | v0.1.0 ho gaya (PC pe): 60 widgets, LVGL 9.6.1 se har test mein tez (touch 2.4-4.1x), ZeroLag port stand-in compositor pe chala; ESP32/STM32/Arduino/Uno lite bhi; asli board pe abhi nahi chala | [`Araham7/zerolag-ui`](https://github.com/Araham7/zerolag-ui) |
 | Logo + boot splash (kaali screen se seedha logo, bina flicker) | ho gaya (QEMU TCG): pehle kernel console + penguin ~7 s, ab black -> logo -> app | [logo](docs/logo.md), [result](architecture/compositor/qemu/results/2026-12-27-boot-splash.md) |
-| Qt/Flutter ke liye Wayland bridge | baaki | [`architecture/compositor/`](architecture/compositor/README.md) | [`architecture/compositor/`](architecture/compositor/README.md) |
+| Qt 6 seedha compositor pe (`qzldisplay` plugin, Wayland nahi) | ho gaya (QEMU TCG): Qt Widgets touch se chale | [qt](architecture/compositor/qt/README.md), [result](architecture/compositor/qemu/results/2026-12-27-qt.md) |
+| Flutter seedha compositor pe (apna embedder) | baaki | | [`architecture/compositor/`](architecture/compositor/README.md) | [`architecture/compositor/`](architecture/compositor/README.md) |
 | Asli latency number (arm64 KVM ya phone) | baaki | |
 | `zl-rt-power`, power policy | baaki | |
 | `zl-init`: PID 1 ka pehla version (C) | ho gaya (QEMU TCG): mounts, boot pe zl-rtsetup, main program, orphans saaf (0 zombie), respawn, power off; galat boot line pe bhi boot chalta hai | [code](architecture/init/zl-init/README.md), [result](architecture/kernel/qemu/results/2026-12-27-zl-init.md) |

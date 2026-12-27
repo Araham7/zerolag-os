@@ -107,10 +107,10 @@ int zl_display_dispatch(struct zl_display *d, struct zl_surface *s, const struct
 		const struct zl_dp_hdr *h = (const void *)m;
 		if (h->type == ZL_DP_RELEASE && r == sizeof(struct zl_dp_release)) {
 			const struct zl_dp_release *q = (const void *)m;
-			if (q->surface == s->id && q->buffer < 2) s->buf[q->buffer].busy = 0;
+			if (s && q->surface == s->id && q->buffer < 2) s->buf[q->buffer].busy = 0;
 		} else if (h->type == ZL_DP_FRAME_DONE && r == sizeof(struct zl_dp_frame_done)) {
 			const struct zl_dp_frame_done *q = (const void *)m;
-			s->frames_done++; s->last_flip_ns = q->ts_flip_ns;
+			if (s) { s->frames_done++; s->last_flip_ns = q->ts_flip_ns; }
 			if (ev && ev->frame_done) ev->frame_done(ev->ctx, q->ts_flip_ns);
 		} else if (h->type == ZL_DP_INPUT && r == sizeof(struct zl_dp_input)) {
 			const struct zl_dp_input *q = (const void *)m;

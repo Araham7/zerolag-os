@@ -3,7 +3,8 @@
 # ZL_SHOT=out.png ho to aakhri frame ka screenshot (QEMU monitor ka screendump) bhi leta hai.
 # ZL_INPUT=touch (default) | tablet | mouse | none: QEMU mein kaunsa input device lagana.
 # ZL_MARGIN_US=5000: frame scheduler vblank se kitna pehle jaage (0 = band). ZL_RT_PRIO=80 ZL_CPU=1: SCHED_FIFO + CPU pin.
-# ZL_APP=demo | ui | lvgl: compositor --server ke saath; demo = zl-display-demo (drawing), ui = zl-ui-demo (Settings), lvgl = zl-lvgl (LVGL Settings).
+# ZL_APP=demo | ui | lvgl | qt: compositor --server ke saath; demo = zl-display-demo (drawing), ui = zl-ui-demo (Settings),
+#   lvgl = zl-lvgl (LVGL Settings), qt = zl-qt-demo (Qt 6 Settings, disk ../qt/build-qt-rootfs.sh se).
 # ZL_SPLASH=1 (ZL_APP ho to default): boot logo, aur kernel ka text console screen pe nahi (fbcon=map:9), taaki
 #   boot pe kaali screen se seedha logo aaye. 0 = purana tareeka.
 # ZL_BOOTSHOTS=DIR: QEMU shuru hote hi har 0.2 s screen ki tasveer DIR mein (flicker check ke liye).
@@ -34,6 +35,7 @@ if [ "$ZL_INPUT_TEST" = 1 ]; then
   [ "$ZL_APP" = demo ] && WAIT_TEXT="zl-display-demo: pehla frame"   # app ki window aane tak ruko
   [ "$ZL_APP" = ui ] && { KIND=ui; WAIT_TEXT="zl-ui: pehla frame"; }
   [ "$ZL_APP" = lvgl ] && { KIND=ui; WAIT_TEXT="zl-lvgl: pehla frame"; }
+  [ "$ZL_APP" = qt ] && { KIND=ui; WAIT_TEXT="zl-qt: widgets taiyaar"; }
   python3 "$HERE/send-input.py" "$QMP" "$WORK/qemu-ui.log" "$KIND" "$WAIT_TEXT" &
 fi
 
@@ -44,6 +46,11 @@ SPLASH_ARGS=""
 # fbcon=map:9: kernel ka text console kisi aise framebuffer pe jo hai hi nahi, isliye screen pe
 # koi text/penguin nahi aata. vt.global_cursor_default=0: cursor bhi nahi. Serial log waise hi chalta hai.
 [ "$ZL_SPLASH" = 1 ] && SPLASH_ARGS="fbcon=map:9 vt.global_cursor_default=0 logo.nologo zl.splash=1"
+
+DISK=()
+if [ "$ZL_APP" = qt ]; then   # Qt ka rootfs (../qt/build-qt-rootfs.sh)
+  DISK=(-drive "file=$WORK/qt-rootfs.ext4,if=virtio,format=raw,readonly=on")
+fi
 
 if [ -n "$ZL_BOOTSHOTS" ]; then
   mkdir -p "$ZL_BOOTSHOTS"; rm -f "$ZL_BOOTSHOTS"/frame-*.ppm
@@ -81,6 +88,6 @@ fi
 qemu-system-aarch64 -M virt "${ACCEL[@]}" -smp 2 -m 1024 \
   -kernel "$IMAGE" -initrd "$INITRD" \
   -append "console=ttyAMA0 zl.frames=$ZL_FRAMES zl.hold=$ZL_HOLD zl.margin_us=$ZL_MARGIN_US zl.rt_prio=$ZL_RT_PRIO zl.cpu=$ZL_CPU${ZL_APP:+ zl.app=$ZL_APP} $SPLASH_ARGS" \
-  -device virtio-gpu-pci "${INPUT_DEV[@]}" "${DISPLAY_OPT[@]}" \
+  -device virtio-gpu-pci "${INPUT_DEV[@]}" "${DISK[@]}" "${DISPLAY_OPT[@]}" \
   -serial stdio -monitor "unix:$MON,server,nowait" -qmp "unix:$QMP,server,nowait" -no-reboot 2>&1 | tee "$WORK/qemu-ui.log"
 wait

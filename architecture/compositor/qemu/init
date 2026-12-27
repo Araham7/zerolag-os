@@ -18,6 +18,17 @@ APPBIN=
 [ "$APP" = demo ] && APPBIN=zl-display-demo
 [ "$APP" = ui ] && APPBIN=zl-ui-demo
 [ "$APP" = lvgl ] && APPBIN=zl-lvgl
+if [ "$APP" = qt ]; then
+  # Qt ka rootfs disk (/dev/vda) pe; app usi ke dynamic loader aur libraries se chalta hai
+  mkdir -p /qt && mount -t ext4 -o ro /dev/vda /qt || echo "!! Qt disk mount nahi hua"
+  APPBIN=run_qt
+fi
+run_qt() {
+  QT_QPA_PLATFORM=zldisplay QT_QPA_PLATFORM_PLUGIN_PATH=/qt/opt/zl/plugins/platforms \
+  QT_QPA_FONTDIR=/qt/usr/share/fonts/truetype/dejavu XDG_RUNTIME_DIR=/run \
+  /qt/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1 --library-path /qt/usr/lib/aarch64-linux-gnu \
+    /qt/opt/zl/bin/zl-qt-demo
+}
 if [ -n "$APPBIN" ]; then
   # compositor apps ke liye socket kholta hai, phir app judta hai
   zl-compositor $ARGS --server &
