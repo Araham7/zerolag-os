@@ -25,7 +25,7 @@
 #   zl.test=svc                 -> zl-init services ka test (zl.svcdir=/etc/zl/test-services ke saath):
 #                                  halat table, scheduler/CPU check, kill pe restart, overrun ginti
 #   zl.test=ring                -> zl-ring (architecture/ring/) ka test: zl-ring-test (correctness),
-#                                  zl-ring-ctl-test (control socket), zl-ring-crash-test (crash handling), zl-cap-test (zl-capd tokens), zl-hw-test + zl-hwd demo (/hw), zl-audio-test (mic -> speaker), zl-sensor-test (fusion),
+#                                  zl-ring-ctl-test (control socket), zl-ring-crash-test (crash handling), zl-cap-test (zl-capd tokens), zl-hw-test + zl-hwd demo (/hw), zl-audio-test (mic -> speaker), zl-sensor-test (fusion), poora stack + zl-ctl latency,
 #                                  aur zl-ring-bench (latency, producer/reader RT CPUs pe), idle + load.
 #                                  zl.ringn=N: correctness samples (default 200000)
 #   zl.test=admit               -> zl-admitd: root partitions (zl-rtsetup) + contracts kernel pe (cgroup + SCHED_DEADLINE),
@@ -235,6 +235,8 @@ if [ "$TEST" = svc ]; then
   echo "-- halat (WATCHDOG_KILLS = kitni baar watchdog ne band kiya):"
   awk '$1 == "SERVICE" || $1 == "test-hangd" || $1 == "test-alived" || $1 == "test-audiod"' /run/zl/services
   p=$(pid_of test-audiod); [ -n "$p" ] && [ "$p" -gt 1 ] && echo "test-audiod (DL + watchdog): policy $(awk '/^policy/{print $3}' /proc/$p/sched), env $(tr '\0' '\n' < /proc/$p/environ | grep ZL_WATCHDOG | tr '\n' ' ')"
+  echo; echo "===== [7/7] zl-ctl latency: services ka hissa (overrun / watchdog) ====="
+  zl-ctl latency --secs 0.3 | sed -n '/^services/,/^$/p'
   echo "kernel WARN/BUG: $(dmesg | grep -cE 'WARNING:|BUG:|lockup')"
   echo; echo "===== done (exit 0: zl-init services band karke power off karega) ====="
   exit 0
@@ -268,6 +270,18 @@ if [ "$TEST" = ring ]; then
   zl-audio-test "$B" 80 4 "$A" emu 2>/dev/null; echo "(exit $?, prefill 4)"
   echo; echo "===== [1h/3] zl-sensor-test: zl-sensord gyro + accel -> /hw/orientation, fusion CPU $B FIFO 80 ====="
   zl-sensor-test "$B" 80 2>/dev/null; echo "(exit $?)"
+  echo; echo "===== [1i/3] poora stack: zl-capd, zl-hwd, zl-sensord (CPU $A), zl-audiod (CPU $B), zl-admitd, phir zl-ctl latency ====="
+  mkdir -p /run/zl
+  printf 'grant uid=0 node=/hw/mic/0\nverifier uid=0\n' > /tmp/caps.conf
+  zl-capd --config /tmp/caps.conf 2>/dev/null & P1=$!; sleep 0.5
+  zl-hwd --no-mlock 2>/dev/null & P2=$!; sleep 1
+  zl-sensord --no-mlock --cpu "$A" --fifo 70 2>/dev/null & P3=$!
+  zl-audiod --no-mlock --cpu "$B" --fifo 80 --prefill 4 2>/dev/null & P4=$!
+  zl-admitd --rt-cpus "$CPUS" 2>/dev/null & P5=$!; sleep 1.5
+  zl-admit request --name demo --runtime 2000 --period 10000 --hold 6 >/dev/null &
+  sleep 0.5
+  zl-ctl latency --secs 3
+  kill $P5 $P4 $P3 $P2 $P1 2>/dev/null; wait $P5 $P4 $P3 $P2 $P1 2>/dev/null; echo "(daemons band)"
   ring_bench() {
     for m in spin hybrid futex; do zl-ring-bench -m $m -r 1000 -n $((DUR * 1000)) -p "$A" -c "$B" -f 80; done
   }

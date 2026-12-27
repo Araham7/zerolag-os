@@ -62,7 +62,11 @@ install -m 755 "$HERE/init" "$ROOT/init"
 mkdir -p "$ROOT/sbin" "$ROOT/etc/zl/test-services"
 cp "$HERE"/test-services/*.toml "$ROOT/etc/zl/test-services/"   # zl.test=svc ke dummy services
 "${CC_PREFIX}gcc" -O2 -Wall -static "$HERE/../../init/zl-init/zl-init.c" -o "$ROOT/sbin/zl-init"
-"${CC_PREFIX}gcc" -O2 -Wall -static "$HERE/../../init/zl-ctl/zl-ctl.c" -o "$ROOT/usr/bin/zl-ctl"
+ZRING="$HERE/../../ring"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread -I"$HERE/../../hwd/include" -I"$ZRING/include" -I"$ZRING/proto" \
+  "$HERE/../../init/zl-ctl/zl-ctl.c" "$HERE/../../init/zl-ctl/latency.c" "$HERE/../../hwd/src/zl_hw.c" \
+  "$ZRING/src/zl_ring.c" "$ZRING/src/zl_ring_server.c" "$ZRING/src/zl_ring_client.c" "$ZRING/src/zl_ring_stream.c" "$ZRING/proto/zl_ring_proto.c" \
+  -lm -o "$ROOT/usr/bin/zl-ctl"
 "${CC_PREFIX}strip" "$ROOT/sbin/zl-init" "$ROOT/usr/bin/zl-ctl"
 # zl-ring (architecture/ring/): correctness test aur latency bench
 RING="$HERE/../../ring"

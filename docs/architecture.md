@@ -319,7 +319,7 @@ max_restarts = 3
 4. ~~`sched_setattr` wrapper~~: ho gaya (`syscall(SYS_sched_setattr, ...)`), DL aur FIFO.
 5. ~~Dependency order~~: ho gaya; cycle ya missing `after` = service `blocked`, boot nahi rukta.
 6. ~~Watchdog~~: ho gaya. `[health] watchdog_ms`: service `zl_service_alive()` bhejti rahe, warna zl-init band karke restart niyam lagata hai ([result](../architecture/kernel/qemu/results/2026-12-27-zl-init-watchdog.md)).
-7. `zl-ctl status` command: ho gaya. zl-init `/run/zl/init.sock` (sirf root) pe `status`, `start`, `stop`, `restart` leta hai ([result](../architecture/kernel/qemu/results/2026-12-27-zl-ctl.md)). `zl-ctl latency` baaki.
+7. `zl-ctl status` command: ho gaya. zl-init `/run/zl/init.sock` (sirf root) pe `status`, `start`, `stop`, `restart` leta hai ([result](../architecture/kernel/qemu/results/2026-12-27-zl-ctl.md)). `zl-ctl latency` ka pehla version bhi bana: sensors, fusion, audio, admission aur services ki latency/halat ek report mein, problem pe `!!` ([result](../architecture/kernel/qemu/results/2026-12-27-zl-ctl-latency.md)).
 
 **Test:**
 
@@ -787,7 +787,7 @@ Ye paanch hisse kisi ek layer ke nahi hain, par inke bina baaki layers ko test y
 
 **Battery ke baare mein seedhi baat:** RT cores ko kabhi deep sleep na hone dena aur fix frequency pe rakhna battery khayega. Isliye “RT island hamesha on” ki jagah “contract ho tab on” wala design rakho: koi hard ya firm contract nahi hai to RT cores bhi normal power saving mein jaayein.
 
-**Latency dashboard:** `zl-ctl latency` command jo har chain ka live p50, p99 aur max dikhaye: touch-to-flip, mic-to-speaker, gyro-to-app, gyro-to-PC. Ye numbers ZeroLag ka asli “spec sheet” banenge.
+**Latency dashboard:** `zl-ctl latency` command jo har chain ka live p50, p99 aur max dikhaye: touch-to-flip, mic-to-speaker, gyro-to-app, gyro-to-PC. Ye numbers ZeroLag ka asli “spec sheet” banenge. Abhi (27 Dec) mic-to-speaker, gyro-to-app aur fusion bane hain ([zl-ctl](../architecture/init/zl-ctl/README.md)); touch-to-flip compositor ke saath, gyro-to-PC zl-link ke saath.
 
 ## zerolag-os repo layout
 
