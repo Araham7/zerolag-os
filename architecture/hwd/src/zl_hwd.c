@@ -25,7 +25,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <poll.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -51,6 +54,11 @@ struct hwnode {
 	_Atomic uint64_t worst_late_ns;
 	uint8_t *rep; uint32_t rep_n;   /* replay: rep_n samples, har ek sz bytes */
 	_Atomic uint64_t loops;
+	/* gpiod: line ka fd; input pe producer thread likhta hai, output pe main thread (SET) */
+	int      gfd;
+	uint32_t gseq, g_last_seqno, g_dropped;
+	_Atomic uint64_t g_events, g_sets, g_lat_sum_ns, g_lat_max_ns;
+	_Atomic int g_value;
 };
 
 struct hwd {
@@ -61,6 +69,7 @@ struct hwd {
 	const char *cap_sock;
 	uint64_t ver_retry_ns;
 	int      no_mlock;
+	int      set_fd;                /* output GPIO ke liye socket (-1 = koi output node nahi) */
 };
 
 static volatile sig_atomic_t g_stop;
@@ -193,6 +202,82 @@ static void feed_derived(struct hwnode *n, struct derived *d, const void *s, uin
 	for (int k = 0; k < nv; k++) d->acc[k] = 0;
 }
 
+/* ---------------- gpiod backend ----------------
+ * Input: shuru mein ek "halat" sample, phir har edge ek sample. ts = kernel ka pal (IRQ ke waqt), isliye
+ * app asli button dabne ka pal dekhti hai, aur zl-hwd ki der (kernel -> ring) alag naapi jaati hai. */
+static void gpio_push(struct hwnode *n, uint64_t ts, uint32_t value, uint32_t edge, uint32_t seqno)
+{
+	struct zl_hw_gpio g = { .value = value, .edge = edge, .line_seqno = seqno, .dropped = n->g_dropped };
+	zl_ring_push(n->base, &g, sizeof g, ts, n->gseq++, 0);
+	atomic_store_explicit(&n->g_value, (int)value, memory_order_relaxed);
+	n->samples++;
+}
+
+static void gpio_input(struct hwnode *n)
+{
+	int v = 0;
+	if (zl_gpiod_get(n->gfd, &v)) fprintf(stderr, "zl-hwd: %s: value nahi padhi\n", n->cfg.path);
+	gpio_push(n, zl_now_ns(), (uint32_t)v, ZL_GPIO_STATE, 0);
+	struct pollfd pf = { n->gfd, POLLIN, 0 };
+	while (!g_stop) {
+		int r = poll(&pf, 1, 100);            /* 100 ms: band hone ka signal dekhne ke liye */
+		if (r <= 0) continue;
+		struct zl_gpio_ev ev[16];
+		int c = zl_gpiod_read(n->gfd, ev, 16);
+		if (c < 0) { if (c == -EINTR || c == -EAGAIN) continue; fprintf(stderr, "zl-hwd: %s: read %s\n", n->cfg.path, strerror(-c)); break; }
+		for (int i = 0; i < c; i++) {
+			ZL_TRACE_BEGIN("gpio");
+			if (n->g_last_seqno && ev[i].line_seqno > n->g_last_seqno + 1) n->g_dropped += ev[i].line_seqno - n->g_last_seqno - 1;
+			n->g_last_seqno = ev[i].line_seqno;
+			gpio_push(n, ev[i].ts_ns, ev[i].value, ev[i].edge, ev[i].line_seqno);
+			uint64_t now = zl_now_ns(), lat = now > ev[i].ts_ns ? now - ev[i].ts_ns : 0;
+			n->g_lat_sum_ns += lat; n->g_events++;
+			if (lat > n->g_lat_max_ns) n->g_lat_max_ns = lat;
+			ZL_TRACE_END("gpio");
+		}
+	}
+}
+
+static int uid_allowed(const char *list, uid_t u)
+{
+	if (u == 0) return 1;
+	for (const char *p = list; *p; ) {
+		char *e; unsigned long v = strtoul(p, &e, 10);
+		if (e == p) break;
+		if (v == u) return 1;
+		p = *e == ',' ? e + 1 : e;
+	}
+	return 0;
+}
+
+/* "SET node=/hw/x value=0|1" -> "OK value=V" ya "ERR why=..." (ek connection = ek kaam) */
+static void set_one(struct hwd *h, int c)
+{
+	char m[160], r[160]; struct pollfd pf = { c, POLLIN, 0 };
+	if (poll(&pf, 1, 200) <= 0) return;
+	ssize_t l = recv(c, m, sizeof m - 1, 0);
+	if (l <= 0) return;
+	m[l] = 0;
+	struct ucred cr; socklen_t cl = sizeof cr;
+	char node[64] = ""; int val = -1;
+	const char *np = strstr(m, "node="), *vp = strstr(m, "value=");
+	if (np) sscanf(np + 5, "%63s", node);
+	if (vp) val = atoi(vp + 6);
+	struct hwnode *n = NULL;
+	for (int i = 0; i < h->n; i++) if (!strcmp(h->nodes[i].cfg.path, node)) n = &h->nodes[i];
+	if (strncmp(m, "SET ", 4) || !node[0] || (val != 0 && val != 1)) snprintf(r, sizeof r, "ERR why=bad (SET node=/hw/x value=0|1)");
+	else if (getsockopt(c, SOL_SOCKET, SO_PEERCRED, &cr, &cl)) snprintf(r, sizeof r, "ERR why=bad reason=peercred");
+	else if (!n) snprintf(r, sizeof r, "ERR why=no_node");
+	else if (strcmp(n->cfg.subsystem, "gpiod") || !n->cfg.output) snprintf(r, sizeof r, "ERR why=not_output");
+	else if (!uid_allowed(n->cfg.set_uids, cr.uid)) snprintf(r, sizeof r, "ERR why=denied uid=%u", (unsigned)cr.uid);
+	else {
+		int e = zl_gpiod_set(n->gfd, val);
+		if (e) snprintf(r, sizeof r, "ERR why=io reason=%s", strerror(-e));
+		else { n->g_sets++; gpio_push(n, zl_now_ns(), (uint32_t)val, ZL_GPIO_STATE, 0); snprintf(r, sizeof r, "OK value=%d", val); }
+	}
+	send(c, r, strlen(r), MSG_NOSIGNAL);
+}
+
 static void *producer(void *arg)
 {
 	struct hwnode *n = arg;
@@ -208,6 +293,7 @@ static void *producer(void *arg)
 	}
 	char tn[16]; snprintf(tn, sizeof tn, "hw%s", n->cfg.path + 3); pthread_setname_np(pthread_self(), tn);
 	zl_trace_thread_init(tn, 4096);
+	if (!strcmp(n->cfg.subsystem, "gpiod")) { gpio_input(n); return NULL; }
 
 	uint64_t period = 1000000000ull / n->cfg.rate_hz_max;
 	struct timespec next; clock_gettime(CLOCK_MONOTONIC, &next);
@@ -266,7 +352,8 @@ static struct zl_ring *select_ring(void *ctx, const char *node, uint32_t rate, u
 	if (!n) return NULL;
 	uint32_t max = n->cfg.rate_hz_max;
 	if (!rate || rate >= max) { *got = max; return n->base; }
-	if (n->cfg.format == ZL_FMT_PCM_S16_48K_1MS) return NULL;   /* audio: sirf poori rate */
+	if (n->cfg.format == ZL_FMT_PCM_S16_48K_1MS || n->cfg.format == ZL_FMT_PCM_S16_48K_1MS_STEREO || n->cfg.format == ZL_FMT_GPIO)
+		return NULL;                                             /* audio aur GPIO events: sirf poori rate */
 	uint32_t decim = max / rate;
 	*got = max / decim;
 	uint32_t nd = atomic_load_explicit(&n->n_der, memory_order_relaxed);
@@ -310,6 +397,13 @@ static void write_nodes(struct hwd *h, const char *path)
 		        zl_ring_server_node_readers(h->srv, n->cfg.path), (unsigned long long)n->samples,
 		        (unsigned long long)n->late, rates);
 		if (n->rep) fprintf(f, "  replay %s samples %u loops %llu\n", n->cfg.file, n->rep_n, (unsigned long long)n->loops);
+		if (!strcmp(n->cfg.subsystem, "gpiod")) {
+			uint64_t ev = n->g_events;
+			fprintf(f, "  gpio %s line %u %s value %d events %llu dropped %u kernel_to_ring_us avg %.1f max %.1f sets %llu\n",
+			        n->cfg.chip, n->cfg.line, n->cfg.output ? "output" : "input", atomic_load(&n->g_value), (unsigned long long)ev,
+			        n->g_dropped, ev ? (double)n->g_lat_sum_ns / (double)ev / 1000.0 : 0.0, (double)n->g_lat_max_ns / 1000.0,
+			        (unsigned long long)n->g_sets);
+		}
 	}
 	fclose(f);
 	rename(tmp, path);
@@ -317,7 +411,8 @@ static void write_nodes(struct hwd *h, const char *path)
 
 static void usage(void)
 {
-	fprintf(stderr, "zl-hwd [--map FILE] [--sock PATH] [--cap-verify-sock PATH] [--nodes FILE] [--no-mlock] [--check]\n"
+	fprintf(stderr, "zl-hwd [--map FILE] [--sock PATH] [--set-sock PATH] [--cap-verify-sock PATH] [--nodes FILE] [--no-mlock] [--check]\n"
+	                "  --set-sock output GPIO nodes ka socket (default " ZL_HW_SET_SOCK ")\n"
 	                "  --map     hwmap.toml (default /etc/zl/hwmap.toml)\n"
 	                "  --sock    apps ka socket (default " ZL_HW_SOCK ")\n"
 	                "  --nodes   halat file (default " ZL_HW_NODES_FILE ")\n"
@@ -326,12 +421,12 @@ static void usage(void)
 
 int zl_hwd_main(int argc, char **argv)
 {
-	const char *map = "/etc/zl/hwmap.toml", *sock = ZL_HW_SOCK, *nodes_path = ZL_HW_NODES_FILE;
+	const char *map = "/etc/zl/hwmap.toml", *sock = ZL_HW_SOCK, *nodes_path = ZL_HW_NODES_FILE, *set_sock = ZL_HW_SET_SOCK;
 	int check = 0;
 	static struct hwd H;
 	struct hwd *h = &H;
 	memset(h, 0, sizeof *h);
-	h->cap_sock = ZL_CAP_VERIFY_SOCK;
+	h->cap_sock = ZL_CAP_VERIFY_SOCK; h->set_fd = -1;
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--no-mlock")) h->no_mlock = 1;
 		else if (!strcmp(argv[i], "--check")) check = 1;
@@ -339,6 +434,7 @@ int zl_hwd_main(int argc, char **argv)
 		else if (i + 1 < argc && !strcmp(argv[i], "--sock")) sock = argv[++i];
 		else if (i + 1 < argc && !strcmp(argv[i], "--cap-verify-sock")) h->cap_sock = argv[++i];
 		else if (i + 1 < argc && !strcmp(argv[i], "--nodes")) nodes_path = argv[++i];
+		else if (i + 1 < argc && !strcmp(argv[i], "--set-sock")) set_sock = argv[++i];
 		else { usage(); return 2; }
 	}
 	struct zl_hw_node_cfg cfg[ZL_HW_MAX_NODES];
@@ -365,22 +461,53 @@ int zl_hwd_main(int argc, char **argv)
 		memset(n, 0, sizeof *n);
 		n->cfg = cfg[i];
 		n->sz = zl_hw_format_size(n->cfg.format);
+		n->gfd = -1;
+		if (!strcmp(n->cfg.subsystem, "gpiod")) {
+			char gw[160];
+			if ((e = zl_gpiod_open(&n->cfg, n->cfg.value != 0, &n->gfd, gw, sizeof gw))) {
+				fprintf(stderr, "zl-hwd: %s: GPIO: %s, node chhoda\n", n->cfg.path, gw); continue;
+			}
+		}
 		if (!strcmp(n->cfg.signal, "replay")) {
 			if ((e = load_replay(n))) { fprintf(stderr, "zl-hwd: %s: replay file %s: %s, node chhoda\n", n->cfg.path, n->cfg.file, strerror(-e)); continue; }
 			fprintf(stderr, "zl-hwd: %s: %s se %u samples (%.1f s), %s\n", n->cfg.path, n->cfg.file, n->rep_n,
 			        (double)n->rep_n / n->cfg.rate_hz_max, n->cfg.loop ? "loop" : "aakhri pe ruko");
 		}
 		if ((e = mk_ring(h, n, n->cfg.rate_hz_max, n->cfg.slots, &n->base))) {
-			fprintf(stderr, "zl-hwd: %s ka ring nahi bana: %s (mlock? --no-mlock)\n", n->cfg.path, strerror(-e)); free(n->rep); continue;
+			fprintf(stderr, "zl-hwd: %s ka ring nahi bana: %s (mlock? --no-mlock)\n", n->cfg.path, strerror(-e)); free(n->rep);
+			if (n->gfd >= 0) close(n->gfd);
+			continue;
 		}
 		struct zl_node_policy pol = { .any = 1, .require_token = (uint32_t)n->cfg.sensitive };
 		if ((e = zl_ring_server_add_node(h->srv, n->cfg.path, n->base, n->cfg.rate_hz_max, &pol))) {
-			fprintf(stderr, "zl-hwd: %s add nahi hua: %s\n", n->cfg.path, strerror(-e)); zl_ring_destroy(n->base); free(n->rep); continue;
+			fprintf(stderr, "zl-hwd: %s add nahi hua: %s\n", n->cfg.path, strerror(-e)); zl_ring_destroy(n->base); free(n->rep);
+			if (n->gfd >= 0) close(n->gfd);
+			continue;
+		}
+		if (n->gfd >= 0 && n->cfg.output) {          /* output: shuru ki halat abhi, phir har SET pe */
+			int v = 0; zl_gpiod_get(n->gfd, &v);
+			gpio_push(n, zl_now_ns(), (uint32_t)v, ZL_GPIO_STATE, 0);
 		}
 		ok++;
 	}
 	h->n = ok;
-	for (int i = 0; i < h->n; i++) h->nodes[i].th_ok = !pthread_create(&h->nodes[i].th, NULL, producer, &h->nodes[i]);
+	int outs = 0;
+	for (int i = 0; i < h->n; i++) {
+		struct hwnode *n = &h->nodes[i];
+		if (n->gfd >= 0 && n->cfg.output) { outs++; continue; }    /* output ka thread nahi: SET main loop mein */
+		n->th_ok = !pthread_create(&n->th, NULL, producer, n);
+	}
+	if (outs) {
+		struct sockaddr_un a = { .sun_family = AF_UNIX };
+		snprintf(a.sun_path, sizeof a.sun_path, "%s", set_sock);
+		unlink(set_sock);
+		h->set_fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+		if (h->set_fd < 0 || bind(h->set_fd, (struct sockaddr *)&a, sizeof a) || listen(h->set_fd, 8)) {
+			fprintf(stderr, "zl-hwd: %s: %s (output GPIO nahi likhe jaayenge)\n", set_sock, strerror(errno));
+			if (h->set_fd >= 0) close(h->set_fd);
+			h->set_fd = -1;
+		} else chmod(set_sock, 0666);            /* kaun likhe, ye set_uids tay karta hai (SO_PEERCRED) */
+	}
 	fprintf(stderr, "zl-hwd: %d nodes, socket %s\n", h->n, sock);
 	write_nodes(h, nodes_path);
 	zl_service_ready();
@@ -395,6 +522,11 @@ int zl_hwd_main(int argc, char **argv)
 				zl_ring_server_revoke(h->srv, uid, node);
 			if (r == -ECONNRESET) { zl_cap_verifier_close(h->ver); h->ver = NULL; }
 		}
+		for (int k = 0; h->set_fd >= 0 && k < 8; k++) {
+			int c = accept4(h->set_fd, NULL, NULL, SOCK_CLOEXEC);
+			if (c < 0) break;
+			set_one(h, c); close(c);
+		}
 		if (wd) zl_service_alive();
 		if (zl_now_ns() >= next_status) { write_nodes(h, nodes_path); next_status = zl_now_ns() + 1000000000ull; }
 	}
@@ -403,10 +535,12 @@ int zl_hwd_main(int argc, char **argv)
 	for (int i = 0; i < h->n; i++) {
 		zl_ring_destroy(h->nodes[i].base);
 		free(h->nodes[i].rep);
+		if (h->nodes[i].gfd >= 0) close(h->nodes[i].gfd);
 		for (uint32_t k = 0; k < h->nodes[i].n_der; k++) zl_ring_destroy(h->nodes[i].der[k].ring);
 	}
 	if (h->ver) zl_cap_verifier_close(h->ver);
 	if (nodes_path) unlink(nodes_path);
+	if (h->set_fd >= 0) { close(h->set_fd); unlink(set_sock); }
 	fprintf(stderr, "zl-hwd: band\n");
 	return 0;
 }

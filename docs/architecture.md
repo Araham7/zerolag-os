@@ -221,10 +221,13 @@ match = { name = "bmi160_gyro" }
 rate_hz_max = 1600
 rt_class = "sensor"
 
-[node."/hw/gpio/12"]
+[node."/hw/key/power"]
 subsystem = "gpiod"
-match = { chip = "gpiochip0", line = 12 }
-allowed = ["in", "out"]
+chip = "gpiochip0"          # ya chip ka label
+line = 12
+format = "gpio"
+edge = "both"
+active_low = true
 ```
 
 **Har hardware kis subsystem mein jayega:**
@@ -237,7 +240,7 @@ allowed = ["in", "out"]
 | Speaker, mic | ALSA/ASoC (machine + codec driver) | `/dev/snd/*` | machine driver, UCM ya apna routing |
 | Gyro, accel, light, proximity | IIO | `/sys/bus/iio`, buffer `/dev/iio:deviceN` | IIO driver ya DSP ke peeche (neeche dekho) |
 | Camera | V4L2 + media controller | `/dev/video*`, `/dev/media*` | sensor driver, ISP sabse mushkil |
-| GPIO | gpiolib | `/dev/gpiochipN` (libgpiod v2) | DTS mein free lines dhoondhna |
+| GPIO | gpiolib | `/dev/gpiochipN` (uAPI v2, zl-hwd seedha bina libgpiod) | DTS mein free lines dhoondhna |
 | GPS | modem/DSP ke andar (QMI) | gnss subsystem ya QMI | firmware pe depend |
 | Fingerprint | SPI + aksar TrustZone app | vendor specific | kai phones pe namumkin |
 | USB | USB gadget (configfs) | ACM, RNDIS, FunctionFS | zl-linkd (Layer 10) |
@@ -408,7 +411,7 @@ struct zl_sample_hdr {
 
 **Kaise banana hai:**
 
-1. Pehle `sim` aur `gpiod` backend (sabse aasaan), aur ek `zl-hw` CLI: `zl-hw ls /hw`, `zl-hw cat /hw/gpio/12`, `zl-hw stream /hw/gyro --rate 200`.
+1. Pehle `sim` aur `gpiod` backend (sabse aasaan), aur ek `zl-hw` CLI: `zl-hw ls /hw`, `zl-hw cat /hw/key/power`, `zl-hw stream /hw/gyro --rate 200`, `zl-hw set /hw/led/0 1`. **Ho gaya (2026-12-27):** dono backends, gpiod test kernel ki nakli GPIO chip pe ([result](../architecture/kernel/qemu/results/2026-12-27-zl-hwd-gpio.md)).
 2. Phir `evdev` (touch) aur `iio` (sensors). IIO ke liye triggered buffer + `/dev/iio:deviceN` se block read.
 3. Phir `alsa` (mic, speaker) aur `drm` (display config).
 4. Sabse baad `v4l2` (camera) aur `dsp`.

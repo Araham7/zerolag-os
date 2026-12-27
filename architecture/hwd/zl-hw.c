@@ -3,6 +3,7 @@
  *   zl-hw cat NODE                    ek taza sample
  *   zl-hw stream NODE [--rate HZ] [--secs S | --count N] [--quiet] [--cap]
  *                                     samples + aakhir mein rate, seq gap, jitter
+ *   zl-hw set NODE 0|1               output GPIO line pe likho (zl-hwd ke set socket se)
  * --cap: pehle zl-capd se token maango (mic jaise sensitive nodes ke liye).
  * Env: ZL_HW_SOCK, ZL_HW_NODES, ZL_CAP_APP_SOCK.
  */
@@ -22,7 +23,8 @@ static int cmp_u64(const void *a, const void *b) { uint64_t x = *(const uint64_t
 static int usage(void)
 {
 	fprintf(stderr, "zl-hw ls\nzl-hw cat NODE [--cap]\nzl-hw stream NODE [--rate HZ] [--secs S | --count N] [--quiet] [--cap]\n"
-	                "zl-hw record NODE [--rate HZ] [--secs S | --count N] [--cap] > file   (CSV t_ms,values; PCM: raw s16le)\n");
+	                "zl-hw record NODE [--rate HZ] [--secs S | --count N] [--cap] > file   (CSV t_ms,values; PCM: raw s16le)\n"
+	                "zl-hw set NODE 0|1      (output GPIO; env ZL_HW_SET_SOCK)\n");
 	return 2;
 }
 
@@ -41,6 +43,14 @@ int main(int argc, char **argv)
 {
 	if (argc < 2) return usage();
 	if (!strcmp(argv[1], "ls")) return cmd_ls();
+	if (!strcmp(argv[1], "set")) {
+		if (argc != 4 || (strcmp(argv[3], "0") && strcmp(argv[3], "1"))) return usage();
+		char why[160];
+		int e = zl_hw_set(getenv("ZL_HW_SET_SOCK"), argv[2], atoi(argv[3]), why, sizeof why);
+		if (e) { fprintf(stderr, "zl-hw: set %s: %s %s\n", argv[2], strerror(-e), why); return 1; }
+		printf("%s\n", why);
+		return 0;
+	}
 	int is_cat = !strcmp(argv[1], "cat"), is_rec = !strcmp(argv[1], "record");
 	if ((!is_cat && !is_rec && strcmp(argv[1], "stream")) || argc < 3) return usage();
 	const char *node = argv[2];

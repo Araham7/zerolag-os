@@ -10,6 +10,9 @@ OUT="${OUT:-$WORK/build-arm64}"                  # build folder (source ke bahar
 KREPO="${KREPO:-https://github.com/Araham7/zl-kernel.git}"
 KBRANCH="${KBRANCH:-zl/7.3.y}"
 FRAG="${FRAG:-$HERE/../config/zl-base.config}"
+# FRAGS: base ke upar aur fragments (space se alag), jaise test kernel ke liye config/zl-test.config.
+# Test kernel ko alag OUT mein banao (OUT=$WORK/build-arm64-test), taaki phone wala kernel saaf rahe.
+FRAGS="${FRAGS:-}"
 JOBS="${JOBS:-$(nproc)}"
 ZL_NO_FETCH="${ZL_NO_FETCH:-0}"                  # 1 = bina network, jo source hai wahi build
 export ARCH=arm64 CROSS_COMPILE="${CROSS_COMPILE:-aarch64-linux-gnu-}"
@@ -45,15 +48,18 @@ elif [ "$ZL_NO_FETCH" != 1 ]; then
 fi
 echo ">> source: $(git -C "$KSRC" log -1 --format='%h %s') (branch $(git -C "$KSRC" rev-parse --abbrev-ref HEAD))"
 
-echo ">> defconfig + $(basename "$FRAG")"
+ALL=("$FRAG")
+for f in $FRAGS; do case "$f" in /*) ALL+=("$f") ;; *) ALL+=("$HERE/../$f") ;; esac; done
+echo ">> defconfig + $(for f in "${ALL[@]}"; do printf '%s ' "$(basename "$f")"; done)"
 make -C "$KSRC" O="$OUT" defconfig
-"$KSRC/scripts/kconfig/merge_config.sh" -O "$OUT" -m "$OUT/.config" "$FRAG"
+"$KSRC/scripts/kconfig/merge_config.sh" -O "$OUT" -m "$OUT/.config" "${ALL[@]}"
 make -C "$KSRC" O="$OUT" olddefconfig
 
 # Fragment ka har option sach mein laga ya nahi, check karo:
 # "CONFIG_X=..." wahi value honi chahiye, "# CONFIG_X is not set" band hona chahiye
 # (koi doosra option use select karke on kar sakta hai).
 fail=0
+for frag in "${ALL[@]}"; do
 while IFS= read -r line; do
   case "$line" in
     CONFIG_*=*)
@@ -64,7 +70,8 @@ while IFS= read -r line; do
         echo "!! band nahi hua: $line (abhi: $(grep "^$opt=" "$OUT/.config"))"; fail=1
       fi ;;
   esac
-done < "$FRAG"
+done < "$frag"
+done
 [ "$fail" = 0 ] || { echo "!! config fragment poora nahi laga, upar dekho"; exit 1; }
 echo ">> config OK (PREEMPT_RT on)"
 

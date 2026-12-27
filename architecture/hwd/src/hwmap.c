@@ -32,12 +32,16 @@ static int unquote(char *dst, size_t cap, const char *v)
 static int finish(struct zl_hw_node_cfg *c, int line)
 {
 	const char *why = NULL;
+	int gpiod = !strcmp(c->subsystem, "gpiod");
+	if (gpiod && !c->rate_hz_max) c->rate_hz_max = 1000;   /* gpio: max events/s (ring ka hisaab), sampling nahi */
 	if (strncmp(c->path, "/hw/", 4) || strlen(c->path) < 5) why = "naam /hw/ se shuru hona chahiye";
-	else if (strcmp(c->subsystem, "sim")) why = "abhi sirf subsystem = \"sim\"";
-	else if (c->format <= 0) why = "format chahiye (vec3_f32, f32, pcm_s16_48k, gps)";
+	else if (strcmp(c->subsystem, "sim") && strcmp(c->subsystem, "gpiod")) why = "subsystem = \"sim\" ya \"gpiod\"";
+	else if (c->format <= 0) why = "format chahiye (vec3_f32, f32, pcm_s16_48k, pcm_s16_48k_stereo, gps, gpio)";
+	else if (gpiod && (!c->chip[0] || c->format != ZL_FMT_GPIO)) why = "gpiod ke liye chip aur format = \"gpio\" chahiye";
 	else if (!c->rate_hz_max || c->rate_hz_max > 100000) why = "rate_hz_max 1 .. 100000";
 	else if (c->slots && (c->slots < 2 || (c->slots & (c->slots - 1)))) why = "slots 2 ki power";
-	else if (!c->signal[0]) why = "sim ke liye signal chahiye (sine3, const, tone, gps, motion_gyro, motion_accel, replay)";
+	else if (!strcmp(c->subsystem, "sim") && c->format == ZL_FMT_GPIO) why = "gpio format sirf gpiod ke saath";
+	else if (!strcmp(c->subsystem, "sim") && !c->signal[0]) why = "sim ke liye signal chahiye (sine3, const, tone, gps, motion_gyro, motion_accel, replay)";
 	else if (!strcmp(c->signal, "replay") && !c->file[0]) why = "replay ke liye file chahiye";
 	if (why) { fprintf(stderr, "hwmap: node %s (line %d): %s, chhoda\n", c->path[0] ? c->path : "?", line, why); return -1; }
 	if (!c->slots) {                   /* ~1 s ki history, 64 .. 4096 */
@@ -73,7 +77,7 @@ int zl_hwmap_parse(const char *text, struct zl_hw_node_cfg *nodes, int max, int 
 			if (!line) break;
 			/* [node."/hw/gyro"] */
 			size_t L = strlen(l);
-			memset(&cur, 0, sizeof cur); cur.cpu = -1; cur.loop = 1; snprintf(cur.subsystem, sizeof cur.subsystem, "sim");
+			memset(&cur, 0, sizeof cur); cur.cpu = -1; cur.loop = 1; cur.edge = 3; snprintf(cur.subsystem, sizeof cur.subsystem, "sim");
 			if (strncmp(l, "[node.\"", 7) || L < 10 || strcmp(l + L - 2, "\"]") || L - 9 >= sizeof cur.path) {
 				fprintf(stderr, "hwmap: line %d: section samjha nahi: %s\n", ln, l); (*errs)++; continue;
 			}
@@ -99,6 +103,14 @@ int zl_hwmap_parse(const char *text, struct zl_hw_node_cfg *nodes, int max, int 
 		else if (!strcmp(k, "fifo")) cur.fifo = atoi(v);
 		else if (!strcmp(k, "file")) ok = !unquote(cur.file, sizeof cur.file, v);
 		else if (!strcmp(k, "loop")) { if (!strcmp(v, "true")) cur.loop = 1; else if (!strcmp(v, "false")) cur.loop = 0; else ok = 0; }
+		else if (!strcmp(k, "chip")) ok = !unquote(cur.chip, sizeof cur.chip, v);
+		else if (!strcmp(k, "line")) cur.line = (uint32_t)strtoul(v, NULL, 10);
+		else if (!strcmp(k, "direction")) { char d[16]; ok = !unquote(d, sizeof d, v) && (!strcmp(d, "input") || !strcmp(d, "output")); cur.output = ok && !strcmp(d, "output"); }
+		else if (!strcmp(k, "edge")) { char d[16]; ok = !unquote(d, sizeof d, v); cur.edge = !strcmp(d, "rising") ? 1 : !strcmp(d, "falling") ? 2 : !strcmp(d, "both") ? 3 : 0; ok = ok && cur.edge; }
+		else if (!strcmp(k, "bias")) { char d[16]; ok = !unquote(d, sizeof d, v); cur.bias = !strcmp(d, "pull-up") ? 1 : !strcmp(d, "pull-down") ? 2 : !strcmp(d, "disable") ? 3 : !strcmp(d, "as-is") ? 0 : -1; ok = ok && cur.bias >= 0; }
+		else if (!strcmp(k, "active_low")) { if (!strcmp(v, "true")) cur.active_low = 1; else if (strcmp(v, "false")) ok = 0; }
+		else if (!strcmp(k, "debounce_us")) cur.debounce_us = (uint32_t)strtoul(v, NULL, 10);
+		else if (!strcmp(k, "set_uids")) ok = !unquote(cur.set_uids, sizeof cur.set_uids, v);
 		else if (!strcmp(k, "match") || !strcmp(k, "rt_class") || !strcmp(k, "allowed")) { /* asli hardware ke liye, sim mein chhodo */ }
 		else { fprintf(stderr, "hwmap: line %d: anjaan key %s (chhoda)\n", ln, k); }
 		if (!ok) { fprintf(stderr, "hwmap: line %d: %s ki value galat\n", ln, k); bad = 1; }

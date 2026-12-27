@@ -2,7 +2,7 @@
 
 Phone ki har cheez ek node (`/hw/gyro`, `/hw/mic/0`), chaar verbs: `read`, `write`, `stream`, `config`. zl-hwd daemon boot pe `hwmap.toml` padh ke tree banata hai aur `/run/zl/hw.sock` pe apps ko stream deta hai. Data path pe zl-hwd beech mein nahi aata: backend seedha zl-ring (memfd) mein likhta hai, app wahi memory padhti hai.
 
-**Abhi kya bana hai (2026-12-27):** `sim` backend (PC/QEMU ke nakli sensors), `hwmap.toml` parser, rate ke hisaab se decimation, zl-capd ke token se sensitive nodes (mic, gps), aur `zl-hw` CLI. Asli hardware ke backends (`iio`, `gpiod`, `alsa` ...) abhi nahi.
+**Abhi kya bana hai (2026-12-27):** `sim` backend (PC/QEMU ke nakli sensors), pehla asli hardware backend `gpiod` (GPIO lines: buttons, hall sensor, LED, enable pins), `hwmap.toml` parser, rate ke hisaab se decimation, zl-capd ke token se sensitive nodes (mic, gps), aur `zl-hw` CLI. Baaki asli backends (`iio`, `alsa` ...) abhi nahi.
 
 ```mermaid
 flowchart LR
@@ -23,8 +23,10 @@ flowchart LR
 
 | File | Kya hai |
 | --- | --- |
-| [`include/zl_hw.h`](include/zl_hw.h) | sample formats (`vec3_f32`, `f32`, `pcm_s16_48k`, `pcm_s16_48k_stereo`, `gps`, `orient`), schema hash, `hwmap.toml` node struct |
+| [`include/zl_hw.h`](include/zl_hw.h) | sample formats (`vec3_f32`, `f32`, `pcm_s16_48k`, `pcm_s16_48k_stereo`, `gps`, `orient`, `gpio`), schema hash, `hwmap.toml` node struct |
 | [`src/zl_hw.c`](src/zl_hw.c) | formats, SHA-256 schema hash, sample ko text mein |
+| [`src/gpiod.c`](src/gpiod.c) | gpiod backend: kernel ka GPIO character device (uAPI v2) seedha, bina libgpiod; chip path ya label se |
+| [`tests/zl-gpio-test.c`](tests/zl-gpio-test.c) | gpio-sim (nakli GPIO chip) pe test: test kernel chahiye ([`zl-test.config`](../kernel/config/zl-test.config)) |
 | [`src/hwmap.c`](src/hwmap.c) | `hwmap.toml` parser (galat node log ke saath chhoda jaata hai, baaki chalte hain) |
 | [`src/zl_hwd.c`](src/zl_hwd.c) | daemon: nodes, sim backend, decimation, zl-capd se verify, halat file |
 | [`zl-hwd.c`](zl-hwd.c), [`zl-hw.c`](zl-hw.c) | daemon aur CLI ke `main` |
@@ -142,5 +144,52 @@ Natije: [`../kernel/qemu/results/2026-12-27-zl-hwd.md`](../kernel/qemu/results/2
 **Andar ke folders:** [`backends/`](backends/), [`tree/`](tree/)
 
 Pura design: [`docs/architecture.md`](../../docs/architecture.md), section "Layer 4: Hardware Tree (/hw) aur zl-hwd".
+
+## GPIO (`subsystem = "gpiod"`)
+
+Har GPIO line ek node. Input line (button, hall sensor): shuru mein ek "halat" sample, phir **har badlaav ek sample**, aur sample ka `ts` kernel ka pal hai jab edge aaya (IRQ ke waqt), zl-hwd ka nahi. Isliye app asli button dabne ka pal dekhti hai. Output line (LED, vibrator ya kisi chip ka enable pin): `zl-hw set` ya `ZL_HW_SET_SOCK` se likho, aur har SET ring pe nayi halat ke roop mein dikhta hai.
+
+```mermaid
+flowchart LR
+    BTN["button / hall sensor"] -->|"edge (IRQ)"| K["kernel GPIO<br/>/dev/gpiochipN"]
+    K -->|"event: rising/falling,<br/>kernel ka pal, seqno"| P["zl-hwd producer<br/>/hw/key/power"]
+    P --> R["ring (gpio format)"]
+    R --> A["app: zl_ring_read_last = abhi ki halat,<br/>phir zl_ring_pop = har badlaav"]
+    CLI["zl-hw set /hw/led/0 1"] -->|"/run/zl/hw-set.sock<br/>uid jaanch (set_uids)"| HWD["zl-hwd"]
+    HWD -->|"SET_VALUES ioctl"| K
+    HWD --> R2["ring /hw/led/0<br/>(nayi halat)"]
+```
+
+```toml
+[node."/hw/key/power"]
+subsystem = "gpiod"
+chip = "zl-sim"            # "/dev/gpiochip0" ya chip ka label
+line = 0
+format = "gpio"
+unit = "level"
+edge = "both"              # rising | falling | both (default)
+bias = "pull-up"           # pull-up | pull-down | disable | as-is (default)
+active_low = true          # value ulti: dabaya = 1
+debounce_us = 5000
+
+[node."/hw/led/0"]
+subsystem = "gpiod"
+chip = "zl-sim"
+line = 4
+format = "gpio"
+direction = "output"
+value = 0                  # shuru ki value
+set_uids = "1000"          # kaun likh sakta hai (root hamesha)
+```
+
+- **Sample** (`struct zl_hw_gpio`): `value` (active_low ke baad), `edge` (0 halat, 1 rising, 2 falling), `line_seqno` (kernel ka number), `dropped` (kernel ki queue mein kitne events chhoote, seqno ke gap se).
+- **Abhi ki halat:** naya reader ring ke naye samples se shuru hota hai, aur button kabhi-kabhi hi badalta hai. Isliye app judte hi `zl_ring_read_last()` se aakhri sample padhti hai (tail nahi hilta), phir `zl_ring_pop()` se har badlaav.
+- **Decimation nahi:** GPIO events (aur audio) sirf poori rate pe. `rate_hz_max` (default 1000) yahan "ek second mein zyada se zyada events" hai, ring ka size usi se.
+- **Halat file:** `gpio CHIP line N input|output value V events E dropped D kernel_to_ring_us avg A max M sets S`.
+- **Crash:** zl-hwd marta hai to kernel line chhod deta hai (fd band); naya zl-hwd wahi lines le leta hai.
+- Galat chip ya line ho to sirf wo node chhoda jaata hai (log ke saath), baaki chalte hain.
+- `zl-hw set NODE 0|1`; input node pe SET `not_output`, ijazat na ho to `denied`.
+
+Test: [`tests/zl-gpio-test.c`](tests/zl-gpio-test.c), QEMU mein `zl.test=gpio` test kernel ke saath ([result](../kernel/qemu/results/2026-12-27-zl-hwd-gpio.md)). PC pe gpio-sim nahi hai, wahan sirf hwmap wala test chalta hai.
 
 Wapas: [architecture/](../README.md)

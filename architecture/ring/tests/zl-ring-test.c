@@ -266,6 +266,12 @@ static int t_features(void)
 	/* pop_latest */
 	CHECK(zl_ring_pop_latest(rd, &h, buf, sizeof buf) == 32 && h.seq == 9, "pop_latest seq %u\n", h.seq);
 	CHECK(zl_ring_pop(rd, &h, buf, sizeof buf) == -EAGAIN, "pop_latest ke baad khaali\n");
+	/* read_last: aakhri sample, tail nahi hilta (naye reader ko bhi judte hi milta) */
+	struct zl_ring_reader *r2 = rd_new(r, 0, ZL_WAIT_FUTEX, 0);
+	CHECK(zl_ring_pop(r2, &h, buf, sizeof buf) == -EAGAIN, "naya reader khaali\n");
+	CHECK(zl_ring_read_last(r2, &h, buf, sizeof buf) == 32 && h.seq == 9 && good(buf, 9), "read_last seq %u\n", h.seq);
+	CHECK(zl_ring_read_last(r2, &h, buf, 8) == -EMSGSIZE && zl_ring_pop(r2, &h, buf, sizeof buf) == -EAGAIN, "read_last ke baad tail wahi\n");
+	zl_ring_detach(r2);
 	/* EMSGSIZE: chhota buf, tail nahi badhta, bade buf se wahi sample */
 	push_v(r, 10);
 	CHECK(zl_ring_pop(rd, &h, buf, 8) == -EMSGSIZE, "chhota buf\n");
@@ -353,7 +359,7 @@ int main(int argc, char **argv)
 	result("4 readers (alag processes), sabko saare samples", t_four_readers());
 	result("overwrite + dheema reader: got + lost == pushed, torn 0", t_overwrite());
 	result("DROP_NEWEST + reliable reader: kuch nahi khoya, got + dropped == koshish", t_drop_newest());
-	result("history, pop_latest, EMSGSIZE, peek ESTALE, DISCONT, timeout, close EPIPE", t_features());
+	result("history, pop_latest, read_last, EMSGSIZE, peek ESTALE, DISCONT, timeout, close EPIPE", t_features());
 	result("futex wait: sona aur jaagna, koi atka nahi", t_wait(ZL_WAIT_FUTEX, "futex", N));
 	result("spin wait: producer koi syscall nahi", t_wait(ZL_WAIT_SPIN, "spin", N / 10));
 	result("hybrid wait (20 us spin, phir futex)", t_wait(ZL_WAIT_HYBRID, "hybrid", N / 10));

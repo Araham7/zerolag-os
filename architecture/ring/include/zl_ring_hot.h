@@ -197,6 +197,36 @@ static inline int zl_ring_pop_latest(struct zl_ring_reader *rd, struct zl_sample
 	return n;
 }
 
+/* "Abhi ki halat" padho: ring ka aakhri sample, chahe reader ke judne se pehle likha gaya ho. Tail nahi
+ * hilta (agla pop wahin se jahan tha). GPIO/button jaise state nodes ke liye, jahan badlaav kam aate hain
+ * aur app ko judte hi value chahiye. >=0 bytes, -EAGAIN (kabhi kuch nahi likha), -EMSGSIZE, -EPROTO */
+static inline int zl_ring_read_last(struct zl_ring_reader *rd, struct zl_sample_hdr *out, void *buf, size_t cap)
+{
+	for (int tries = 0; tries < 8; tries++) {
+		uint64_t h = atomic_load_explicit(&rd->hdr->head, memory_order_acquire);
+		if (h == 0) return -EAGAIN;
+		uint64_t t = h - 1;
+		const struct zl_slot *s = zl__slot(rd->base, rd->slot_size, rd->mask, t);
+		uint64_t s1 = atomic_load_explicit(&s->seq, memory_order_acquire);
+		if (s1 != 2 * t + 2) continue;               /* likha ja raha / aage nikal gaya: dobara */
+		struct zl_sample_hdr tmp;
+		zl__copy_relaxed(&tmp, &s->s, sizeof tmp);
+		size_t n = tmp.len;
+		if (n > rd->payload_max) n = rd->payload_max;
+		if (n > cap) n = cap;
+		zl__copy_relaxed(rd->scratch, s->payload, n);
+		atomic_thread_fence(memory_order_acquire);
+		if (atomic_load_explicit(&s->seq, memory_order_relaxed) != s1) continue;
+		if (tmp.len > rd->payload_max) return -EPROTO;
+		if (tmp.len > cap) return -EMSGSIZE;
+		memcpy(buf, rd->scratch, tmp.len);
+		tmp.flags |= zl__gen_flag(rd);
+		*out = tmp;
+		return (int)tmp.len;
+	}
+	return -EAGAIN;
+}
+
 /* zero-copy: slot ka pointer. Data tab tak verified nahi jab tak peek_end 0 na de. NULL = khaali */
 static inline const void *zl_ring_peek(struct zl_ring_reader *rd, struct zl_sample_hdr *hdr, zl_peek_t *tok)
 {

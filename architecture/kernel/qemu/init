@@ -30,6 +30,8 @@
 #                                  zl.ringn=N: correctness samples (default 200000)
 #   zl.test=admit               -> zl-admitd: root partitions (zl-rtsetup) + contracts kernel pe (cgroup + SCHED_DEADLINE),
 #                                  ZL_ISOL=2-3 ZL_ISOL_DOMAIN=0 ke saath
+#   zl.test=gpio                -> zl-hwd ka gpiod backend, nakli GPIO chip (gpio-sim) pe: zl-gpio-test.
+#                                  Test kernel chahiye: IMAGE=$WORK/build-arm64-test/... (config/zl-test.config)
 #   zl.hkfix=1                  -> partition ke baad unbound kernel threads aur workqueue ko
 #                                  housekeeping CPUs pe bhejo (noise aur part test)
 # PID 1 khud hai to mounts yahan; zl-init (rdinit=/sbin/zl-init zl.run=/init) ke neeche
@@ -426,6 +428,16 @@ if [ "$TEST" = admit ]; then
   kill $T4; wait $T4 2>/dev/null; sleep 0.5
   echo "-- zl-audiod band: zl.rt threads: $(for c in $(cpulist "$CPUS"); do echo -n "zl.rt$c=[$(tr '\n' ' ' < $CG/zl.rt$c/cgroup.threads)] "; done)"
   kill $T5 $T3 $T2 $T1 2>/dev/null; wait $T5 $T3 $T2 $T1 2>/dev/null
+  echo; echo "kernel WARN/BUG: $(dmesg | grep -cE 'WARNING:|BUG:|lockup')"
+  dmesg | grep -E 'WARNING:|BUG:' | head -5
+  echo; echo "===== done ====="
+  sync
+  poweroff -f
+fi
+
+if [ "$TEST" = gpio ]; then
+  echo "===== zl.test=gpio: kernel $(uname -r), GPIO_SIM $(zcat /proc/config.gz 2>/dev/null | grep -c '^CONFIG_GPIO_SIM=y' || echo ?) ====="
+  zl-gpio-test require; echo "(exit $?)"
   echo; echo "kernel WARN/BUG: $(dmesg | grep -cE 'WARNING:|BUG:|lockup')"
   dmesg | grep -E 'WARNING:|BUG:' | head -5
   echo; echo "===== done ====="
