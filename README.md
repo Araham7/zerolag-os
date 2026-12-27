@@ -64,6 +64,7 @@ Har phase ke aakhir mein ek gate hai, jo pass hue bina aage nahi badhna. Phase 0
 | zl-compositor v0: DRM/KMS atomic, double buffer, flip time (C, bina libdrm) | ho gaya (QEMU TCG, virtio-gpu): screen pe window, 300/300 flip, 0 missed vblank | [code](architecture/compositor/README.md), [result](architecture/compositor/qemu/results/2026-12-27-first-window.md) |
 | zl-compositor v0.2: touch aur mouse (evdev, bina libinput) screen pe dot, touch se flip time | ho gaya (QEMU TCG, virtio-multitouch + tablet): 600/600 flip, touch->flip p50 ~20 ms (abhi 1.5 frame, frame scheduler se ghatega) | [result](architecture/compositor/qemu/results/2026-12-27-touch-input.md) |
 | zl-compositor frame scheduler + damage tracking | ho gaya (QEMU TCG): touch->flip p50 20 se 12.4 ms, max 25.7 se 17.8 ms, 0 deadline miss | [result](architecture/compositor/qemu/results/2026-12-27-frame-scheduler.md) |
+| zl-display protocol v0 + `libzl-display` + pehla app (drawing demo) | ho gaya (QEMU TCG): app ki window, touch app tak, touch->app->flip p50 12.6 ms | [protocol](architecture/compositor/protocol/README.md), [result](architecture/compositor/qemu/results/2026-12-27-zl-display-app.md) |
 | UI toolkit: pehle apna zl-ui, phir LVGL, phir Qt/Flutter (Wayland bridge se) | faisla ho gaya, code baaki | [`architecture/compositor/`](architecture/compositor/README.md) |
 | Asli latency number (arm64 KVM ya phone) | baaki | |
 | `zl-rt-power`, power policy | baaki | |

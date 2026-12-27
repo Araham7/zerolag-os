@@ -28,14 +28,15 @@ fi
 rm -rf "$ROOT"
 if [ -n "$BUSYBOX_BIN" ]; then
   mkdir -p "$ROOT/bin"; install -m 755 "$BUSYBOX_BIN" "$ROOT/bin/busybox"
-  for a in sh mount sed ls echo uname poweroff sleep cat; do ln -s busybox "$ROOT/bin/$a"; done
+  for a in sh mount sed ls echo uname poweroff sleep cat test [ mkdir; do ln -s busybox "$ROOT/bin/$a"; done
 else
   make -C "busybox-$BB_VER" ARCH=arm64 CROSS_COMPILE="$CC_PREFIX" CONFIG_PREFIX="$ROOT" install >/dev/null
 fi
 mkdir -p "$ROOT"/{proc,sys,dev,tmp,usr/bin}
 make -C "$HERE/../src" CROSS_COMPILE="$CC_PREFIX" >/dev/null
-cp "$HERE/../src/zl-compositor" "$ROOT/usr/bin/"
-"${CC_PREFIX}strip" "$ROOT/usr/bin/zl-compositor"
+make -C "$HERE/../protocol" CROSS_COMPILE="$CC_PREFIX" >/dev/null
+cp "$HERE/../src/zl-compositor" "$HERE/../protocol/zl-display-demo" "$ROOT/usr/bin/"
+"${CC_PREFIX}strip" "$ROOT/usr/bin/zl-compositor" "$ROOT/usr/bin/zl-display-demo"
 install -m 755 "$HERE/init" "$ROOT/init"
 ( cd "$ROOT" && find . | cpio -o -H newc --quiet | gzip -9 > "$WORK/initramfs-ui.cpio.gz" )
 ls -lh "$WORK/initramfs-ui.cpio.gz"

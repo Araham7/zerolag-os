@@ -71,8 +71,10 @@ static void syn(struct zl_input *in, uint64_t ts)
 	struct zl_pointer *p = &in->ptr;
 	p->x = in->pend_x; p->y = in->pend_y; p->down = in->pend_down;
 	if (!p->moved) p->ts_ns = ts;            /* sabse purana jo abhi screen pe nahi aaya */
+	p->last_ts_ns = ts;
 	p->moved = 1; p->reports++;
 	in->pend_have = 0;
+	if (in->on_report) in->on_report(in->on_report_ctx, p);
 }
 
 void zl_input_read(struct zl_input *in)

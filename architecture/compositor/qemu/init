@@ -1,15 +1,29 @@
 #!/bin/sh
 # QEMU ka PID 1, sirf UI test ke liye. Ye zl-init nahi hai, bas zl-compositor chala ke band karta hai.
 mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev
-FRAMES=300; HOLD=0; MARGIN=5000; RTPRIO=0; CPU=-1
+mkdir -p /run; mount -t tmpfs run /run
+FRAMES=300; HOLD=0; MARGIN=5000; RTPRIO=0; CPU=-1; APP=
 for w in $(cat /proc/cmdline); do
   case "$w" in
     zl.frames=*) FRAMES=${w#*=} ;; zl.hold=*) HOLD=${w#*=} ;;
+    zl.app=*) APP=${w#*=} ;;
     zl.margin_us=*) MARGIN=${w#*=} ;; zl.rt_prio=*) RTPRIO=${w#*=} ;; zl.cpu=*) CPU=${w#*=} ;;
   esac
 done
 echo "== zl-ui test: kernel $(uname -r)"
 ls /dev/dri/ 2>/dev/null || echo "!! /dev/dri nahi (kernel mein virtio-gpu on hai?)"
-zl-compositor --frames "$FRAMES" --hold "$HOLD" --margin-us "$MARGIN" --rt-prio "$RTPRIO" --cpu "$CPU"
-echo "== zl-compositor exit $?"
+ARGS="--frames $FRAMES --hold $HOLD --margin-us $MARGIN --rt-prio $RTPRIO --cpu $CPU"
+if [ "$APP" = demo ]; then
+  # compositor apps ke liye socket kholta hai, phir pehla app (drawing demo) judta hai
+  zl-compositor $ARGS --server &
+  CPID=$!
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -S /run/zl/display.sock ] && break; sleep 0.1; done
+  zl-display-demo &
+  wait $CPID
+  echo "== zl-compositor exit $?"
+  sleep 0.3
+else
+  zl-compositor $ARGS
+  echo "== zl-compositor exit $?"
+fi
 poweroff -f

@@ -1,78 +1,95 @@
-/* zl-compositor v0.3: screen pe background + ek window, double buffer, har frame ka flip time,
- * mouse/touch (evdev) jahan ho wahan ek dot, aur frame scheduler: vblank se "margin" pehle
- * jaag ke sabse taaza input padhna. Har input ka "touch se flip" time naapta hai.
+/* zl-compositor v0.4: ZeroLag OS ka display + input program (Layer 6).
  *
- * Abhi ye Layer 6 ke step 2, 3 aur frame scheduler hain (docs/architecture.md): apps aur protocol baad mein.
+ * - DRM/KMS atomic, double buffer, har frame ka kernel flip time (kms.c)
+ * - evdev touch/mouse, kernel timestamp CLOCK_MONOTONIC mein (input.c)
+ * - frame scheduler: vblank se "margin" pehle jaag ke taaza input padhna (frame-scheduler.c)
+ * - damage tracking: sirf badle hisse dobara (restore list har scanout buffer ki)
+ * - --server: zl-display protocol, apps apni surface + buffer dete hain (display-server.c)
+ *
  * Chalana:  zl-compositor [--frames N] [--hold SEC] [--card /dev/dri/card0] [--no-input]
- *                         [--margin-us US] [--rt-prio P] [--cpu N]
- *   --margin-us: vblank se kitna pehle frame banana (default 5000; 0 = flip ke turant baad, purana tareeka)
+ *                         [--margin-us US] [--rt-prio P] [--cpu N] [--server] [--socket PATH]
+ *   --margin-us: vblank se kitna pehle frame banana (default 5000; 0 = flip ke turant baad)
  *   --rt-prio:   SCHED_FIFO priority (1-99), 0 = normal scheduling (default)
  *   --cpu:       is CPU pe pin karo (jaise RT core)
- * Output: har 60 frame pe ek line, aakhir mein flip summary + "ZL-COMP-OK",
- *         aur input aaya ho to latency summary + "ZL-INPUT-OK".
+ *   --server:    apps ke liye socket kholo; compositor ki apni test window nahi banti
+ * Output: har 60 frame pe ek line, aakhir mein flip summary + "ZL-COMP-OK", input aaya ho to
+ *         "ZL-INPUT-OK", aur app ne touch ka jawab diya ho to app latency + "ZL-DISPLAY-OK".
  */
 #define _GNU_SOURCE
+#include "display-server.h"
 #include "frame-scheduler.h"
 #include "input.h"
 #include "kms.h"
 
+#include <errno.h>
+#include <poll.h>
 #include <sched.h>
 #include <stdio.h>
-#include <sys/mman.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
-static void fill(struct zl_buf *b, uint32_t w, uint32_t h, int x, int y, int rw, int rh, uint32_t c)
+/* ---------- chhote drawing helpers (zl_image pe) ---------- */
+
+static void fill(struct zl_image *im, int x, int y, int rw, int rh, uint32_t c)
 {
 	if (x < 0) { rw += x; x = 0; }
 	if (y < 0) { rh += y; y = 0; }
-	if (x + rw > (int)w) rw = (int)w - x;
-	if (y + rh > (int)h) rh = (int)h - y;
+	if (x + rw > (int)im->w) rw = (int)im->w - x;
+	if (y + rh > (int)im->h) rh = (int)im->h - y;
 	if (rw <= 0 || rh <= 0) return;
-	uint32_t stride = b->pitch / 4;
 	for (int j = 0; j < rh; j++) {
-		uint32_t *row = b->px + (uint64_t)(y + j) * stride + x;
+		uint32_t *row = im->px + (uint64_t)(y + j) * im->stride + x;
 		for (int i = 0; i < rw; i++) row[i] = c;
 	}
 }
 
-static void circle(struct zl_buf *b, uint32_t w, uint32_t h, int cx, int cy, int r, uint32_t c)
+static void circle(struct zl_image *im, int cx, int cy, int r, uint32_t c)
 {
-	uint32_t stride = b->pitch / 4;
 	for (int dy = -r; dy <= r; dy++) {
 		int y = cy + dy;
-		if (y < 0 || y >= (int)h) continue;
+		if (y < 0 || y >= (int)im->h) continue;
 		for (int dx = -r; dx <= r; dx++) {
 			int x = cx + dx;
-			if (x < 0 || x >= (int)w || dx * dx + dy * dy > r * r) continue;
-			b->px[(uint64_t)y * stride + x] = c;
+			if (x < 0 || x >= (int)im->w || dx * dx + dy * dy > r * r) continue;
+			im->px[(uint64_t)y * im->stride + x] = c;
 		}
 	}
 }
 
-#define TRAIL 32
+static struct zl_image as_image(struct zl_kms *k, int bi)
+{
+	return (struct zl_image){ k->buf[bi].px, k->w, k->h, k->buf[bi].pitch / 4 };
+}
 
-/* Damage tracking: poori screen har frame dobara nahi banti. Ek "base" tasveer
- * (background + window) ek baar banti hai; har buffer ke liye yaad rakhte hain ki
- * pichhli baar usme kahan kya banaya tha, aur agli baar sirf wahi hisse base se
- * wapas copy karte hain. Isse frame banane ka time poori screen se ghat ke kuch
- * chhote dabbon jitna reh jata hai. */
+/* ---------- damage tracking ----------
+ * "scene" = jo screen pe hona chahiye (background + apps, ya test window). Har scanout buffer
+ * ki ek restore list: scene ke wo hisse jo us buffer mein abhi purane hain. Frame banate waqt
+ * pehle ye hisse scene se copy, phir upar ka overlay (pointer, patti), aur overlay ki jagah bhi
+ * us buffer ki list mein (agli baar mitane ke liye). */
 struct zl_rect { int x, y, w, h; };
-#define MAX_DAMAGE (TRAIL + 4)
+#define MAX_DAMAGE 256
 static struct zl_rect damage[ZL_NBUF][MAX_DAMAGE];
-static int ndamage[ZL_NBUF];
-static int trail_x[TRAIL], trail_y[TRAIL], trail_n, trail_i;
+static int ndamage[ZL_NBUF], damage_full[ZL_NBUF];
 
 static void mark(int bi, int x, int y, int w, int h)
 {
 	if (ndamage[bi] < MAX_DAMAGE) damage[bi][ndamage[bi]++] = (struct zl_rect){ x, y, w, h };
+	else damage_full[bi] = 1;                   /* list bhar gayi: poori screen */
 }
 
-/* Buffer bi ke pichhle damage hisse base se wapas copy karo. */
-static void restore(struct zl_kms *k, int bi, const struct zl_buf *base)
+static void scene_damaged(void *ctx, int x, int y, int w, int h)
 {
-	struct zl_buf *b = &k->buf[bi];
+	(void)ctx;
+	for (int bi = 0; bi < ZL_NBUF; bi++) mark(bi, x, y, w, h);
+}
+
+static void restore(struct zl_kms *k, int bi, const struct zl_image *scene)
+{
+	struct zl_image b = as_image(k, bi);
+	if (damage_full[bi]) { ndamage[bi] = 1; damage[bi][0] = (struct zl_rect){ 0, 0, (int)k->w, (int)k->h }; }
 	for (int r = 0; r < ndamage[bi]; r++) {
 		struct zl_rect d = damage[bi][r];
 		if (d.x < 0) { d.w += d.x; d.x = 0; }
@@ -80,24 +97,62 @@ static void restore(struct zl_kms *k, int bi, const struct zl_buf *base)
 		if (d.x + d.w > (int)k->w) d.w = (int)k->w - d.x;
 		if (d.y + d.h > (int)k->h) d.h = (int)k->h - d.y;
 		for (int j = 0; j < d.h; j++)
-			memcpy(b->px + (uint64_t)(d.y + j) * (b->pitch / 4) + d.x,
-			       base->px + (uint64_t)(d.y + j) * (base->pitch / 4) + d.x, (size_t)d.w * 4);
+			memcpy(b.px + (uint64_t)(d.y + j) * b.stride + d.x,
+			       scene->px + (uint64_t)(d.y + j) * scene->stride + d.x, (size_t)d.w * 4);
 	}
-	ndamage[bi] = 0;
+	ndamage[bi] = 0; damage_full[bi] = 0;
 }
+
+/* ---------- scene aur overlay ---------- */
+
+static void draw_background(struct zl_image *im)
+{
+	for (uint32_t y = 0; y < im->h; y++) {             /* upar se neeche halka gradient */
+		uint32_t v = 0x10 + (y * 0x30) / im->h;
+		uint32_t c = (v / 3) << 16 | (v / 2) << 8 | v;
+		uint32_t *row = im->px + (uint64_t)y * im->stride;
+		for (uint32_t x = 0; x < im->w; x++) row[x] = c;
+	}
+}
+
+/* Compositor ki apni test window (jab --server nahi). */
+static void draw_test_window(struct zl_image *im)
+{
+	int w = (int)im->w, h = (int)im->h, ww = w * 3 / 5, wh = h * 3 / 5;
+	int wx = (w - ww) / 2, wy = (h - wh) / 2;
+	fill(im, wx + 8, wy + 8, ww, wh, 0x000a0f1a);       /* parchhai */
+	fill(im, wx, wy, ww, wh, 0x00eef1f5);               /* window body */
+	fill(im, wx, wy, ww, 36, 0x002b6cb0);               /* title bar */
+	fill(im, wx + ww - 28, wy + 10, 16, 16, 0x00e53e3e);   /* close button */
+}
+
+/* Test window ki patti jo har frame aage badhti hai (dikhe ki frames chal rahe hain). */
+static void draw_bar(struct zl_image *im, int bi, unsigned frame)
+{
+	int w = (int)im->w, h = (int)im->h, ww = w * 3 / 5, wh = h * 3 / 5;
+	int wx = (w - ww) / 2, wy = (h - wh) / 2;
+	int bar = 40, track = ww - 40 - bar;
+	int pos = (int)(frame * 4 % (unsigned)(2 * track));
+	if (pos > track) pos = 2 * track - pos;
+	fill(im, wx + 20, wy + wh / 2 - 10, ww - 40, 20, 0x00cbd5e0);
+	fill(im, wx + 20 + pos, wy + wh / 2 - 10, bar, 20, 0x0038a169);
+	mark(bi, wx + 20, wy + wh / 2 - 10, ww - 40, 20);
+}
+
+#define TRAIL 32
+static int trail_x[TRAIL], trail_y[TRAIL], trail_n, trail_i;
 
 /* Pointer: pichhli jagahon ki halki lakeer, aur abhi wali jagah pe bada dot
  * (dabaya hua = laal, sirf hover = narangi). */
-static void draw_pointer(struct zl_kms *k, int bi, const struct zl_pointer *p)
+static void draw_pointer(struct zl_image *im, int bi, const struct zl_pointer *p)
 {
-	struct zl_buf *b = &k->buf[bi];
 	for (int i = 0; i < trail_n; i++) {
 		int j = (trail_i - 1 - i + TRAIL) % TRAIL;
-		circle(b, k->w, k->h, trail_x[j], trail_y[j], 5, 0x00a0aec0);
+		circle(im, trail_x[j], trail_y[j], 5, 0x00a0aec0);
 		mark(bi, trail_x[j] - 5, trail_y[j] - 5, 11, 11);
 	}
-	circle(b, k->w, k->h, p->x, p->y, 16, 0x00ffffff);
-	circle(b, k->w, k->h, p->x, p->y, 13, p->down ? 0x00e53e3e : 0x00ed8936);
+	circle(im, p->x, p->y, 16, 0x00ffffff);
+	circle(im, p->x, p->y, 13, p->down ? 0x00e53e3e : 0x00ed8936);
 	mark(bi, p->x - 16, p->y - 16, 33, 33);
 }
 
@@ -107,42 +162,22 @@ static int cmp_u64(const void *a, const void *b)
 	return x < y ? -1 : x > y;
 }
 
-/* Base tasveer (ek hi baar): gehra neela background, beech mein ek window (title bar + body). */
-static void draw_scene(struct zl_kms *k, struct zl_buf *b)
+static void print_lat(const char *what, uint64_t *v, unsigned n)
 {
-	uint32_t w = k->w, h = k->h, stride = b->pitch / 4;
-	for (uint32_t y = 0; y < h; y++) {                 /* upar se neeche halka gradient */
-		uint32_t v = 0x10 + (y * 0x30) / h;
-		uint32_t c = (v / 3) << 16 | (v / 2) << 8 | v;
-		uint32_t *row = b->px + (uint64_t)y * stride;
-		for (uint32_t x = 0; x < w; x++) row[x] = c;
-	}
-	int ww = (int)w * 3 / 5, wh = (int)h * 3 / 5;
-	int wx = ((int)w - ww) / 2, wy = ((int)h - wh) / 2;
-	fill(b, w, h, wx + 8, wy + 8, ww, wh, 0x000a0f1a);   /* parchhai */
-	fill(b, w, h, wx, wy, ww, wh, 0x00eef1f5);           /* window body */
-	fill(b, w, h, wx, wy, ww, 36, 0x002b6cb0);           /* title bar */
-	fill(b, w, h, wx + ww - 28, wy + 10, 16, 16, 0x00e53e3e);   /* close button */
+	qsort(v, n, sizeof *v, cmp_u64);
+	printf("%s p50 %.3f ms, p99 %.3f ms, max %.3f ms (%u samples)\n", what,
+	       v[n / 2] / 1e6, v[(n * 99) / 100] / 1e6, v[n - 1] / 1e6, n);
 }
 
-/* Body mein ek patti jo har frame thodi aage badhti hai (taaki dikhe ki frames chal rahe hain).
- * Poori track har baar dobara banti hai, isliye iska damage alag se yaad nahi rakhna padta. */
-static void draw_bar(struct zl_kms *k, struct zl_buf *b, unsigned frame)
+static void forward_input(void *ctx, const struct zl_pointer *p)
 {
-	uint32_t w = k->w, h = k->h;
-	int ww = (int)w * 3 / 5, wh = (int)h * 3 / 5;
-	int wx = ((int)w - ww) / 2, wy = ((int)h - wh) / 2;
-	int bar = 40, track = ww - 40 - bar;
-	int pos = (int)(frame * 4 % (unsigned)(2 * track));
-	if (pos > track) pos = 2 * track - pos;
-	fill(b, w, h, wx + 20, wy + wh / 2 - 10, ww - 40, 20, 0x00cbd5e0);
-	fill(b, w, h, wx + 20 + pos, wy + wh / 2 - 10, bar, 20, 0x0038a169);
+	zl_server_input(ctx, p);
 }
 
 int main(int argc, char **argv)
 {
-	unsigned frames = 300; int hold = 0, use_input = 1, rt_prio = 0, cpu = -1; const char *card = NULL;
-	long margin_us = 5000;
+	unsigned frames = 300; int hold = 0, use_input = 1, rt_prio = 0, cpu = -1, serve = 0;
+	long margin_us = 5000; const char *card = NULL, *sock = NULL;
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = (unsigned)atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--hold") && i + 1 < argc) hold = atoi(argv[++i]);
@@ -151,9 +186,11 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--margin-us") && i + 1 < argc) margin_us = atol(argv[++i]);
 		else if (!strcmp(argv[i], "--rt-prio") && i + 1 < argc) rt_prio = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--cpu") && i + 1 < argc) cpu = atoi(argv[++i]);
+		else if (!strcmp(argv[i], "--server")) serve = 1;
+		else if (!strcmp(argv[i], "--socket") && i + 1 < argc) { sock = argv[++i]; serve = 1; }
 		else {
 			fprintf(stderr, "use: %s [--frames N] [--hold SEC] [--card PATH] [--no-input] "
-			                "[--margin-us US] [--rt-prio P] [--cpu N]\n", argv[0]);
+			                "[--margin-us US] [--rt-prio P] [--cpu N] [--server] [--socket PATH]\n", argv[0]);
 			return 2;
 		}
 	}
@@ -167,79 +204,125 @@ int main(int argc, char **argv)
 	if (rt_prio > 0) {
 		struct sched_param sp = { .sched_priority = rt_prio };
 		if (sched_setscheduler(0, SCHED_FIFO, &sp)) perror("zl-compositor: SCHED_FIFO");
-		if (mlockall(MCL_CURRENT | MCL_FUTURE)) perror("zl-compositor: mlockall");
+		/* Sirf abhi ki memory lock. MCL_FUTURE nahi: tab har naye app buffer ka mmap poora lock hota
+		 * (QEMU mein ~130 ms ki rukawat dekhi). App buffers ka setup baad mein alag thread pe jayega. */
+		if (mlockall(MCL_CURRENT)) perror("zl-compositor: mlockall");
 	}
 
 	struct zl_kms k;
 	if (zl_kms_open(&k, card)) return 1;
 	printf("zl-compositor: display %ux%u @ %u.%03u Hz, crtc %u, plane %u\n",
 	       k.w, k.h, k.refresh_mhz / 1000, k.refresh_mhz % 1000, k.crtc_id, k.plane_id);
+	uint64_t period = k.refresh_mhz ? 1000000000000ull / k.refresh_mhz : 16666667ull;
+
+	/* base = background (+ test window), scene = base + apps. */
+	struct zl_image base = { malloc((size_t)k.w * k.h * 4), k.w, k.h, k.w };
+	struct zl_image scene = { malloc((size_t)k.w * k.h * 4), k.w, k.h, k.w };
+	uint64_t *lat = calloc(frames + 1, sizeof *lat), *app_lat = calloc(4 * (frames + 1), sizeof *app_lat);
+	if (!base.px || !scene.px || !lat || !app_lat) { fprintf(stderr, "zl-compositor: memory\n"); return 1; }
+	draw_background(&base);
+	if (!serve) draw_test_window(&base);
+	memcpy(scene.px, base.px, (size_t)k.w * k.h * 4);
+	for (int bi = 0; bi < ZL_NBUF; bi++) mark(bi, 0, 0, (int)k.w, (int)k.h);
+
+	struct zl_server srv; int have_srv = 0;
+	if (serve) {
+		if (zl_server_open(&srv, sock, &scene, &base, period, scene_damaged, NULL)) return 1;
+		have_srv = 1;
+	}
 
 	struct zl_input in = {0};
 	if (use_input && zl_input_open(&in, k.w, k.h) == 0)
 		printf("zl-input: koi mouse/touch device nahi mila, sirf display chalega\n");
-	uint64_t *lat = calloc(frames + 1, sizeof *lat);
-	unsigned nlat = 0;
-	if (!lat) { zl_kms_close(&k); return 1; }
+	if (have_srv) { in.on_report = forward_input; in.on_report_ctx = &srv; }
 
-	/* Base tasveer ek baar banao aur dono buffers mein copy karo. */
-	struct zl_buf base = { .pitch = k.w * 4 };
-	base.px = malloc((size_t)base.pitch * k.h);
-	if (!base.px) { zl_kms_close(&k); return 1; }
-	draw_scene(&k, &base);
-	for (int bi = 0; bi < ZL_NBUF; bi++)
-		for (uint32_t y = 0; y < k.h; y++)
-			memcpy(k.buf[bi].px + (uint64_t)y * (k.buf[bi].pitch / 4), base.px + (uint64_t)y * k.w, (size_t)k.w * 4);
-	draw_bar(&k, &k.buf[0], 0);
-	if (zl_kms_modeset(&k, 0)) { zl_kms_close(&k); return 1; }
-
-	uint64_t period = k.refresh_mhz ? 1000000000000ull / k.refresh_mhz : 16666667ull;
 	struct zl_frame_sched fs;
 	zl_frame_sched_init(&fs, period, (uint64_t)margin_us * 1000ull);
 	printf("frame-scheduler: margin %.3f ms%s, rt-prio %d, cpu %d\n", fs.margin_ns / 1e6,
 	       fs.margin_ns ? "" : " (band: flip ke turant baad frame)", rt_prio, cpu);
-	unsigned deadline_miss = 0; uint64_t max_render = 0;
-	uint64_t prev = 0, first = 0, sum = 0, maxd = 0, mind = ~0ull; unsigned missed = 0, n = 0;
-	int back = 1;
-	for (unsigned f = 1; f <= frames; f++) {
-		/* Frame banane se theek pehle jo input aaya hai wo padho (abhi frame scheduler
-		 * nahi hai: ye "vblank ke turant baad padho" wala sabse seedha tareeka hai). */
-		zl_frame_sched_wait(&fs);                    /* vblank - margin tak so jao */
-		uint64_t t0 = zl_now_ns();
-		uint64_t in_ts = 0;
-		if (in.ndev) {
-			zl_input_read(&in);
-			if (in.ptr.moved) {
-				in_ts = in.ptr.ts_ns; in.ptr.moved = 0;
-				trail_x[trail_i] = in.ptr.x; trail_y[trail_i] = in.ptr.y;
-				trail_i = (trail_i + 1) % TRAIL; if (trail_n < TRAIL) trail_n++;
-			}
+
+	/* Pehla frame: modeset. */
+	struct zl_image b0 = as_image(&k, 0);
+	restore(&k, 0, &scene);
+	if (!serve) draw_bar(&b0, 0, 0);
+	if (zl_kms_modeset(&k, 0)) { zl_kms_close(&k); return 1; }
+
+	uint64_t prev = 0, first = 0, sum = 0, maxd = 0, mind = ~0ull, max_render = 0;
+	unsigned missed = 0, n = 0, nlat = 0, napp = 0, deadline_miss = 0, f = 0;
+	int back = 1, waiting_flip = 0, failed = 0;
+	uint64_t wake = 0, cur_in_ts = 0;
+
+	/* Ek hi event loop: flip event, touch, apps ke messages, aur frame ka waqt. */
+	while (f < frames && !failed) {
+		struct pollfd pfd[2 + ZL_INPUT_MAX_DEV + 1 + ZL_SRV_MAX_CLIENTS];
+		int np = 0, in0, srv0;
+		if (waiting_flip) pfd[np++] = (struct pollfd){ .fd = k.fd, .events = POLLIN };
+		in0 = np;
+		for (int i = 0; i < in.ndev; i++) pfd[np++] = (struct pollfd){ .fd = zl_input_fd(&in, i), .events = POLLIN };
+		srv0 = np;
+		if (have_srv) np += zl_server_pollfds(&srv, pfd + np, (int)(sizeof pfd / sizeof pfd[0]) - np);
+
+		struct timespec to;
+		uint64_t now = zl_now_ns();
+		if (waiting_flip) to = (struct timespec){ 1, 0 };                         /* flip ka watchdog */
+		else if (wake > now) to = (struct timespec){ (time_t)((wake - now) / 1000000000ull), (long)((wake - now) % 1000000000ull) };
+		else to = (struct timespec){ 0, 0 };                                       /* frame ka waqt ho gaya */
+		int r = ppoll(pfd, (nfds_t)np, &to, NULL);
+		if (r < 0 && errno != EINTR) { perror("zl-compositor: ppoll"); break; }
+		if (r == 0 && waiting_flip) { fprintf(stderr, "zl-compositor: 1 second tak flip nahi aaya\n"); break; }
+
+		for (int i = in0; i < srv0; i++) if (pfd[i].revents) { zl_input_read(&in); break; }
+		if (have_srv) zl_server_handle(&srv, pfd + srv0, np - srv0);
+
+		if (waiting_flip && pfd[0].revents) {
+			uint64_t ts; uint32_t seq;
+			if (zl_kms_wait_flip(&k, &ts, &seq)) { failed = 1; break; }
+			waiting_flip = 0; f++;
+			if (fs.target_vblank_ns && ts > fs.target_vblank_ns + period / 2) deadline_miss++;
+			zl_frame_sched_flipped(&fs, ts);
+			if (cur_in_ts && ts > cur_in_ts) lat[nlat++] = ts - cur_in_ts;   /* touch -> flip (compositor dot) */
+			if (have_srv) napp += (unsigned)zl_server_flipped(&srv, ts, seq, app_lat + napp, (int)(4 * (frames + 1) - napp));
+			if (prev) {
+				uint64_t d = ts - prev;
+				sum += d; n++;
+				if (d > maxd) maxd = d;
+				if (d < mind) mind = d;
+				if (d > period * 3 / 2) missed++;
+			} else first = ts;
+			prev = ts;
+			if (f % 60 == 0)
+				printf("frame %u: ts_flip %llu.%06llu s\n", f,
+				       (unsigned long long)(ts / 1000000000ull), (unsigned long long)(ts % 1000000000ull / 1000));
+			wake = zl_frame_sched_wake_time(&fs);
+			continue;
 		}
-		restore(&k, back, &base);                   /* sirf pichhle frame ke badle hisse */
-		draw_bar(&k, &k.buf[back], f);
-		if (in.ndev) draw_pointer(&k, back, &in.ptr);
+		if (waiting_flip || zl_now_ns() < wake) continue;
+
+		/* Frame ka waqt: sabse taaza input lo, badle hisse banao, commit. */
+		zl_frame_sched_woke(&fs, wake);
+		uint64_t t0 = zl_now_ns();
+		if (in.ndev) zl_input_read(&in);
+		cur_in_ts = 0;
+		/* Compositor ka apna pointer tabhi jab koi app screen pe nahi (app khud apna touch dikhata hai). */
+		int show_ptr = in.ndev && !(have_srv && zl_server_has_surfaces(&srv));
+		if (in.ptr.moved) {
+			if (show_ptr) cur_in_ts = in.ptr.ts_ns;
+			in.ptr.moved = 0;
+			trail_x[trail_i] = in.ptr.x; trail_y[trail_i] = in.ptr.y;
+			trail_i = (trail_i + 1) % TRAIL; if (trail_n < TRAIL) trail_n++;
+		}
+		if (have_srv) zl_server_frame_begin(&srv);
+		struct zl_image bb = as_image(&k, back);
+		restore(&k, back, &scene);
+		if (!serve) draw_bar(&bb, back, f + 1);
+		if (show_ptr) draw_pointer(&bb, back, &in.ptr);
 		uint64_t render = zl_now_ns() - t0;
 		if (render > max_render) max_render = render;
-		if (zl_kms_flip(&k, back)) break;
-		uint64_t ts; uint32_t seq;
-		if (zl_kms_wait_flip(&k, &ts, &seq)) break;
-		/* Jis vblank ke liye banaya tha, us se aadha period se zyada baad aaya = deadline chhoot gayi. */
-		if (fs.target_vblank_ns && ts > fs.target_vblank_ns + period / 2) deadline_miss++;
-		zl_frame_sched_flipped(&fs, ts);
-		if (in_ts && ts > in_ts) lat[nlat++] = ts - in_ts;   /* touch se flip tak */
-		if (prev) {
-			uint64_t d = ts - prev;
-			sum += d; n++;
-			if (d > maxd) maxd = d;
-			if (d < mind) mind = d;
-			if (d > period * 3 / 2) missed++;
-		} else first = ts;
-		prev = ts;
-		if (f % 60 == 0)
-			printf("frame %u: ts_flip %llu.%06llu s\n", f,
-			       (unsigned long long)(ts / 1000000000ull), (unsigned long long)(ts % 1000000000ull / 1000));
+		if (zl_kms_flip(&k, back)) { failed = 1; break; }
+		waiting_flip = 1;
 		back ^= 1;
 	}
+
 	if (n) {
 		printf("summary: %u flips in %.3f s, avg %.3f ms, min %.3f ms, max %.3f ms, missed vblank %u (period %.3f ms)\n",
 		       n + 1, (prev - first) / 1e9, sum / 1e6 / n, mind / 1e6, maxd / 1e6, missed, period / 1e6);
@@ -248,17 +331,19 @@ int main(int argc, char **argv)
 		if (n + 1 == frames) printf("ZL-COMP-OK\n");
 	}
 	if (nlat) {
-		qsort(lat, nlat, sizeof *lat, cmp_u64);
-		printf("input: %u SYN_REPORT, %u frames mein naya input dikha; touch->flip p50 %.3f ms, p99 %.3f ms, max %.3f ms\n",
-		       in.ptr.reports, nlat, lat[nlat / 2] / 1e6, lat[(nlat * 99) / 100] / 1e6, lat[nlat - 1] / 1e6);
-		printf("input: aakhri jagah %d,%d %s\n", in.ptr.x, in.ptr.y, in.ptr.down ? "(daba hua)" : "");
+		printf("input: %u SYN_REPORT, aakhri jagah %d,%d %s\n", in.ptr.reports, in.ptr.x, in.ptr.y, in.ptr.down ? "(daba hua)" : "");
+		print_lat("input: touch->flip (compositor ka dot)", lat, nlat);
 		printf("ZL-INPUT-OK\n");
+	}
+	if (have_srv) {
+		printf("zl-display: %u apps aaye, %u commits\n", srv.clients_seen, srv.commits);
+		if (napp) { print_lat("zl-display: touch->app->flip", app_lat, napp); printf("ZL-DISPLAY-OK\n"); }
 	}
 	fflush(stdout);
 	if (hold > 0) sleep((unsigned)hold);   /* aakhri frame screen pe rehne do (screenshot ke liye) */
+	if (have_srv) zl_server_close(&srv);
 	zl_input_close(&in);
-	free(lat);
-	free(base.px);
+	free(lat); free(app_lat); free(base.px); free(scene.px);
 	zl_kms_close(&k);
 	return n + 1 == frames ? 0 : 1;
 }

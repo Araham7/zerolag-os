@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """send-input.py: QEMU ke QMP socket se nakli mouse/touch bhejna (test ke liye).
 
-Use: send-input.py QMP_SOCKET LOG_FILE tablet|touch
-LOG_FILE mein "zl-input:" dikhne tak rukta hai, phir ~3 second tak ek gol raasta
+Use: send-input.py QMP_SOCKET LOG_FILE tablet|touch [WAIT_TEXT]
+LOG_FILE mein WAIT_TEXT (default "zl-input:") dikhne tak rukta hai, phir ~3 second tak ek gol raasta
 (100 baar/second) chalata hai: tablet = button daba ke ghumana, touch = ek ungli.
 """
 import json, math, socket, sys, time
 
 sock_path, log_path, kind = sys.argv[1], sys.argv[2], sys.argv[3]
+wait_text = sys.argv[4] if len(sys.argv) > 4 else "zl-input:"
 
 for _ in range(1200):                      # compositor ke input khulne ka intezaar (max 10 min)
     try:
-        if "zl-input:" in open(log_path, errors="ignore").read():
+        if wait_text in open(log_path, errors="ignore").read():
             break
     except FileNotFoundError:
         pass

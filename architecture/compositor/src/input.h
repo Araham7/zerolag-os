@@ -28,6 +28,7 @@ struct zl_pointer {
 	int x, y;                  /* screen pixel mein */
 	int down;                  /* ungli screen pe / button daba hua */
 	uint64_t ts_ns;            /* sabse purane bina-dikhaye event ka kernel time */
+	uint64_t last_ts_ns;       /* sabse naye SYN_REPORT ka kernel time */
 	int moved;                 /* pichhli baar padhne ke baad koi naya SYN_REPORT aaya */
 	unsigned reports;          /* kul SYN_REPORT gine */
 };
@@ -40,6 +41,9 @@ struct zl_input {
 	/* SYN_REPORT tak ke beech ki halat */
 	int pend_x, pend_y, pend_down, pend_have;
 	uint64_t pend_ts;
+	/* Har SYN_REPORT pe bulaya jata hai (NULL = nahi), jaise app ko turant touch bhejna. */
+	void (*on_report)(void *ctx, const struct zl_pointer *p);
+	void *on_report_ctx;
 };
 
 /* /dev/input/event0..31 dekh ke pointer devices kholta hai. Kitni khuli wo lautata hai. */
