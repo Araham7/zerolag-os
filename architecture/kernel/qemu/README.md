@@ -25,8 +25,8 @@ flowchart LR
 | [`../config/zl-base.config`](../config/zl-base.config) | RT config fragment: `PREEMPT_RT`, `HZ_1000`, `NO_HZ_FULL`, `RCU_NOCB_CPU`, `CPU_ISOLATION`, osnoise/timerlat tracers, pstore, USB configfs |
 | [`build-kernel.sh`](build-kernel.sh) | zl-kernel shallow clone, defconfig + fragment merge, har option check, `Image` build |
 | [`build-initramfs.sh`](build-initramfs.sh) | busybox 1.36.1, rt-tests 2.5 (cyclictest, hackbench), libnuma 2.0.18, aur apna `zl-dltest`, sab static arm64, phir `initramfs.cpio.gz` |
-| [`zl-dltest.c`](zl-dltest.c) | apna SCHED_DEADLINE test: periodic DL tasks (miss, lateness, overrun), admission, pin, CPU hog |
-| [`init`](init) | initramfs ka `/init`: RT check, cyclictest idle, phir cyclictest + hackbench load, phir poweroff. `zl.test=noise` pe osnoise + timerlat, `zl.test=dl` pe SCHED_DEADLINE test, `zl.test=part` pe har RT CPU ka alag cpuset partition aur DL test |
+| [`zl-dltest.c`](zl-dltest.c) | apna SCHED_DEADLINE test: periodic DL tasks (miss, lateness, overrun), admission, pin, CPU hog, aur `irq`: IRQ thread jaisa FIFO thread ki wake latency |
+| [`init`](init) | initramfs ka `/init`: RT check, cyclictest idle, phir cyclictest + hackbench load, phir poweroff. `zl.test=noise` pe osnoise + timerlat, `zl.test=dl` pe SCHED_DEADLINE test, `zl.test=part` pe har RT CPU ka alag cpuset partition aur DL test, `zl.test=irq` pe FIFO IRQ thread + DL task ek CPU pe |
 | [`run-qemu.sh`](run-qemu.sh) | `qemu-system-aarch64 -M virt`, arm64 host pe KVM, warna TCG; log `qemu-boot.log` mein. `ZL_ISOL` se RT cores ki boot line |
 | [`results/`](results/) | har run ka result, ek file ek din/badlaav ke liye |
 
@@ -61,6 +61,7 @@ Kaam ke variables (sab optional):
 - `ZL_ISOL_DOMAIN=0`: `isolcpus` se `domain` hatao (sirf `managed_irq` bache). `ZL_TEST=part` ke liye zaroori, kyunki boot wala `domain` alagaav aur cpuset partition saath nahi chalte
 - `ZL_TEST=part`: har RT CPU ka apna cpuset partition, per-CPU DL test (neeche dekho). `ZL_PART=isolated` se partition type badlo (default `root`)
 - `ZL_PART=root` ke saath `ZL_TEST=noise`: noise test se pehle har RT CPU ka partition banta hai, aur load `taskset` ke bina chalta hai (cpuset use RT CPUs se door rakhe)
+- `ZL_TEST=irq`: audio IRQ thread jaisa FIFO thread aur DL tasks ek RT CPU pe (neeche dekho)
 - `EXTRA="zl.hkfix=1"`: partition ke baad unbound workqueue, unbound kernel threads aur IRQs housekeeping CPUs pe (noise aur part test)
 - `EXTRA="..."`: kernel cmdline mein aur cheezein
 
@@ -162,6 +163,16 @@ ZL_TEST=noise ZL_PART=root ZL_ISOL=2-3 ZL_ISOL_DOMAIN=0 EXTRA="zl.hkfix=1" ./run
 ```
 
 Result ([`results/2026-12-27-partition-noise.md`](results/2026-12-27-partition-noise.md)): bina fix 51 kernel threads CPU 2-3 pe ja sakte the aur 29 s mein IRQ 171-533, threads 58-182; fix ke baad IRQ 3-30, threads 2-9 (`isolcpus=domain` wale 2-6 / 2-4 ke paas). DL partition test fix ke saath dobara: sab niyam wahi, 0 WARN.
+
+## IRQ thread + DL task ek CPU pe (`zl.test=irq`)
+
+Phone pe audio chip ka IRQ ek kernel thread (SCHED_FIFO 50) mein chalta hai. Linux mein DL class FIFO se upar hai, to usi CPU pe DL task chal raha ho to IRQ thread rukta hai. `zl-dltest irq` ek FIFO 50 thread har 1 ms pe jagata hai aur der naapta hai: akela, lambe DL tukdon ke saath, chhote DL tukdon ke saath, aur DL doosre CPU pe.
+
+```bash
+ZL_TEST=irq ZL_ISOL=2-3 ZL_ISOL_DOMAIN=0 EXTRA="zl.hkfix=1" ./run-qemu.sh
+```
+
+Result ([`results/2026-12-27-irq-thread-dl.md`](results/2026-12-27-irq-thread-dl.md)): same CPU pe DL ke saath IRQ thread ka p99 880 se 5,650 us (TCG), alag CPU pe DL ho to koi farak nahi (920 us). Design: audio IRQ threads aur bhaari DL kaam alag RT CPU pe.
 
 ## Numbers ko kaise padhna hai
 

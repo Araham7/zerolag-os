@@ -59,6 +59,7 @@ Har phase ke aakhir mein ek gate hai, jo pass hue bina aage nahi badhna. Phase 0
 | SCHED_DEADLINE test (`zl-dltest`): admission, affinity, overrun, idle + load | ho gaya (QEMU TCG): CPU 2-3 pe 2 ms / 10 ms ke 9 task mile, 10th mana; miss ke number TCG ke | [result](architecture/kernel/qemu/results/2026-12-27-sched-deadline.md) |
 | CPU 2 aur 3 ka alag DL hisaab (cgroup v2 cpuset partition `root`, `zl.test=part`) | ho gaya (QEMU TCG): har CPU pe 4 audio task, 5th mana; DL task ek CPU pe pin; `isolcpus=domain` ke saath partition nahi banta, isliye boot line se `domain` hataya | [result](architecture/kernel/qemu/results/2026-12-27-cpuset-partition.md) |
 | Partition ke saath CPU 2-3 ka noise + kernel ke background kaam CPU 0-1 pe (`zl.hkfix=1`) | ho gaya (QEMU TCG): bina fix 51 kernel threads CPU 2-3 pe ja sakte the, IRQ 5 se 171-533; fix ke baad IRQ 3-30, threads 2-9; DL test fix ke saath bhi sahi | [result](architecture/kernel/qemu/results/2026-12-27-partition-noise.md) |
+| Audio IRQ thread (FIFO) + DL task ek CPU pe (`zl.test=irq`) | ho gaya (QEMU TCG): same CPU pe DL ke saath IRQ thread p99 0.9 se 5.6 ms; DL doosre CPU pe ho to koi asar nahi. IRQ threads aur bhaari DL alag CPU pe | [result](architecture/kernel/qemu/results/2026-12-27-irq-thread-dl.md) |
 | Asli latency number (arm64 KVM ya phone) | baaki | |
 | `zl-rtpm`, power policy | baaki | |
 | zl-ring, zl-init, zl-hwd sim | design ho gaya, code baaki | [`docs/architecture.md`](docs/architecture.md) |

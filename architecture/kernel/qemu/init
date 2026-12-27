@@ -16,6 +16,8 @@
 #                                  hisaab): per-CPU admission, ek CPU pe pin, ek CPU ka load doosre pe
 #   zl.part=root                -> part test ka partition type: root (default) ya isolated.
 #                                  noise test mein bhi diya to pehle har RT CPU ka partition banta hai
+#   zl.test=irq                 -> audio IRQ thread jaisa SCHED_FIFO thread aur DL tasks ek hi RT CPU pe:
+#                                  FIFO thread kitna late jaagta hai (akela / lambe DL / chhote DL / doosra CPU)
 #   zl.hkfix=1                  -> partition ke baad unbound kernel threads aur workqueue ko
 #                                  housekeeping CPUs pe bhejo (noise aur part test)
 mount -t proc proc /proc
@@ -121,6 +123,8 @@ kt_report() {
   [ $n = 0 ] || echo "  $(echo $names | tr ' ' '\n' | sed 's/[0-9]*(/(/' | sort | uniq -c | tr '\n' ' ' | tr -s ' ')"
   echo "unbound workqueue cpumask: $(cat /sys/devices/virtual/workqueue/cpumask 2>/dev/null)"
 }
+# incg CGROUP cmd...: process ko pehle us cgroup mein daalo, phir cmd chalao
+incg() { cg="$CG/$1"; shift; sh -c 'echo $$ > "$0/cgroup.procs" && exec "$@"' "$cg" "$@"; }
 # zl.hkfix=1: unbound workqueue + unbound kthreads housekeeping CPUs pe
 hk_fix() {
   m=0; for c in $(cpulist "$HK"); do m=$((m | (1 << c))); done
@@ -191,8 +195,6 @@ if [ "$TEST" = part ]; then
     awk '/^dl_rq\[/{c=$1} /\.dl_bw->total_bw/{printf "  %s total_bw=%.3f\n", c, $NF/1048576}' \
       /sys/kernel/debug/sched/debug
   }
-  # incg CGROUP cmd...: process ko pehle us cgroup mein daalo, phir cmd chalao
-  incg() { cg="$CG/$1"; shift; sh -c 'echo $$ > "$0/cgroup.procs" && exec "$@"' "$cg" "$@"; }
 
   echo; echo "===== [0/6] DL hisaab partition se pehle ====="
   dlbw
@@ -235,6 +237,44 @@ if [ "$TEST" = part ]; then
   dlbw
   echo; echo "kernel WARN/BUG: $(dmesg | grep -cE 'WARNING:|BUG:|lockup')"
   dmesg | grep -E 'WARNING:|BUG:' | head -5
+  echo; echo "===== done ====="
+  sync
+  poweroff -f
+fi
+
+if [ "$TEST" = irq ]; then
+  # Phone pe audio chip ka IRQ ek kernel thread (SCHED_FIFO 50) mein chalta hai, aur audio ka
+  # consumer DL task. Linux mein DL class FIFO se upar hai, to DL task budget chala raha ho
+  # tab FIFO "IRQ thread" ruka rehta hai. Ye test naapta hai kitna.
+  hk_default
+  PART=${PART:-root}
+  RTL=$(cpulist "$CPUS" | tr '\n' ' ')
+  A=$(echo $RTL | cut -d' ' -f1); B=$(echo $RTL | cut -d' ' -f2)
+  echo; echo "===== [0/5] har RT CPU ka $PART partition ====="
+  part_make $PART
+  [ "$HKFIX" = 1 ] && hk_fix
+  kt_report
+  IRQ="1000 50"     # 1 ms period (48 kHz pe 48 frame), FIFO 50 (kernel IRQ thread ki default priority)
+  LONG="l1:2000:10000:10000:1900 l2:2000:10000:10000:1900"     # 2 x 0.2 bw, ek baar mein ~2 ms CPU
+  SHORT="s1:500:2500:2500:475 s2:500:2500:2500:475"            # wahi 2 x 0.2 bw, 0.5 ms ke tukde
+  irq_with() {   # $1 = title, $2 = IRQ wala CPU, $3 = DL wala CPU (khaali = DL nahi), $4.. = DL specs
+    t="$1"; ic=$2; dc=$3; shift 3
+    echo; echo "===== $t ====="
+    if [ -n "$dc" ]; then
+      incg zl-rt$dc zl-dltest run $((DUR+2)) $dc "$@" > /tmp/dl.txt 2>&1 & D=$!; sleep 1
+    fi
+    incg zl-rt$ic zl-dltest irq $DUR $ic $IRQ
+    if [ -n "$dc" ]; then wait $D; echo "-- DL tasks (CPU $dc):"; grep -E '^[ls][0-9] |RESULT|^!!' /tmp/dl.txt; fi
+  }
+  irq_with "[1/5] IRQ thread akela, CPU $A, ${DUR}s" $A ""
+  irq_with "[2/5] IRQ thread + lambe DL (2 ms budget, 1.9 ms kaam) CPU $A pe, ${DUR}s" $A $A $LONG
+  irq_with "[3/5] IRQ thread + chhote DL tukde (0.5 ms / 2.5 ms, wahi bandwidth) CPU $A pe, ${DUR}s" $A $A $SHORT
+  irq_with "[4/5] IRQ thread CPU $B pe, lambe DL CPU $A pe (alag CPU), ${DUR}s" $B $A $LONG
+  echo; echo "===== [5/5] IRQ thread + lambe DL, IRQ thread ko DL bana ke (0.2 ms / 1 ms), CPU $A ====="
+  incg zl-rt$A zl-dltest run $((DUR+2)) $A $LONG > /tmp/dl.txt 2>&1 & D=$!; sleep 1
+  incg zl-rt$A zl-dltest run $DUR $A irqdl:200:1000:1000:20
+  wait $D; echo "-- DL tasks (CPU $A):"; grep -E '^l[0-9] |RESULT' /tmp/dl.txt
+  echo; echo "kernel WARN/BUG: $(dmesg | grep -cE 'WARNING:|BUG:|lockup')"
   echo; echo "===== done ====="
   sync
   poweroff -f

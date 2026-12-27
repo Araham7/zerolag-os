@@ -5,6 +5,9 @@
 //                                    ek jaise DL threads tab tak banao jab tak kernel mana na kare
 //   zl-dltest pin CPU RD_CPUS        ek hi CPU ka mask DL ke saath (root domain se chhota) chalta hai ya nahi
 //   zl-dltest hog CPUS               har CPU pe ek normal (CFS) busy loop, band hone tak
+//   zl-dltest irq DUR CPU PERIOD_US PRIO
+//                                    audio driver ke IRQ thread jaisa: SCHED_FIFO thread har PERIOD_US
+//                                    pe jaagta hai; kitni der se jaaga (wake latency) naapta hai
 //
 // SPEC = name:runtime:deadline:period:work  (sab microseconds), jaise audio:2000:10000:10000:1500
 //   runtime  = kernel ka budget har period mein
@@ -329,11 +332,48 @@ static int cmd_hog(int argc, char **argv)
 	return 0;
 }
 
+// IRQ thread jaisa FIFO thread: absolute timer pe har period jaago, der naapo.
+// Linux mein SCHED_DEADLINE class SCHED_FIFO se upar hai: jab tak isi CPU pe DL task
+// apna budget chala raha hai, ye FIFO thread intezaar karta hai.
+static int cmd_irq(int argc, char **argv)
+{
+	if (argc != 5) return fprintf(stderr, "use: irq DUR CPU PERIOD_US PRIO\n"), 2;
+	int dur = atoi(argv[1]), cpu = atoi(argv[2]), prio = atoi(argv[4]);
+	int64_t per = strtoll(argv[3], 0, 0) * 1000;
+	cpu_set_t one;
+	CPU_ZERO(&one); CPU_SET(cpu, &one);
+	if (sched_setaffinity(0, sizeof(one), &one)) return printf("!! irq: setaffinity %d: %s\n", cpu, strerror(errno)), 1;
+	struct sched_param sp = { .sched_priority = prio };
+	if (sched_setscheduler(0, SCHED_FIFO, &sp)) return printf("!! irq: SCHED_FIFO: %s\n", strerror(errno)), 1;
+	static uint32_t hist[HBUCKETS + 1];
+	long n = 0, over1 = 0, overper = 0;
+	int64_t sum = 0, mx = 0;
+	int64_t t = now_ns(CLOCK_MONOTONIC) + per, end = t + (int64_t)dur * 1000000000;
+	while (t < end) {
+		struct timespec ts = { t / 1000000000, t % 1000000000 };
+		while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR)
+			;
+		int64_t lat = now_ns(CLOCK_MONOTONIC) - t;
+		n++; sum += lat; if (lat > mx) mx = lat;
+		if (lat > 1000000) over1++;
+		if (lat > per) overper++;
+		int b = lat / 1000 / HBUCKET_US; hist[b > HBUCKETS ? HBUCKETS : b]++;
+		t += per;
+		while (t < now_ns(CLOCK_MONOTONIC)) t += per;   // chhoote period chhod do
+	}
+	long acc = 0, p99 = 0;
+	for (int b = 0; b <= HBUCKETS; b++) { acc += hist[b]; if (acc * 100 >= n * 99) { p99 = b * HBUCKET_US; break; } }
+	printf("irq: cpu %d, FIFO %d, period %lld us, %d s\n", cpu, prio, (long long)(per / 1000), dur);
+	printf("RESULT irq wakes=%ld lat_avg=%lld lat_p99=%ld lat_max=%lld us, >1ms=%ld, >period=%ld\n",
+	       n, (long long)(n ? sum / n / 1000 : 0), p99, (long long)(mx / 1000), over1, overper);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	if (argc < 2) {
-		fprintf(stderr, "use: zl-dltest run|admit|pin|hog ...\n");
+		fprintf(stderr, "use: zl-dltest run|admit|pin|hog|irq ...\n");
 		return 2;
 	}
 	signal(SIGXCPU, on_xcpu);
@@ -342,6 +382,7 @@ int main(int argc, char **argv)
 	if (!strcmp(argv[1], "run")) return cmd_run(argc - 1, argv + 1);
 	if (!strcmp(argv[1], "admit")) return cmd_admit(argc - 1, argv + 1);
 	if (!strcmp(argv[1], "pin")) return cmd_pin(argc - 1, argv + 1);
+	if (!strcmp(argv[1], "irq")) return cmd_irq(argc - 1, argv + 1);
 	fprintf(stderr, "unknown command %s\n", argv[1]);
 	return 2;
 }
