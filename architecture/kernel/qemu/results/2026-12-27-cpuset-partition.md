@@ -69,12 +69,12 @@ Touch (0.5 ms budget pe 0.1 ms kaam) ke miss TCG ka overhead hai, jaisa pichhle 
 
 CPU 2 pe shor (busy loop + budget se zyada maangne wala DL task) ke waqt CPU 3 ke miss badhe. Kernel ke hisaab mein CPU 3 pe kuch nahi badla (alag root domain, `moves` 0). TCG mein har vCPU host ka ek thread hai: idle vCPU host CPU chhod deta hai, busy vCPU nahi, to host ke 4 cores pe doosre vCPU ko kam samay milta hai. **Ye cross-CPU asar kernel ka hai ya emulator ka, ye TCG nahi bata sakta;** KVM ya phone pe yahi test chala ke dekhna hai (target: CPU 3 pe 0 miss, chahe CPU 2 pe kuch bhi chale).
 
-## zl-init aur zl-admit ke liye
+## zl-init aur zl-admitd ke liye
 
 - Boot line: `isolcpus=managed_irq,<RT>` (bina `domain`) + `nohz_full`, `rcu_nocbs`, `irqaffinity` wahi.
 - zl-init boot pe har RT CPU ka `zl.rt<N>` cgroup banaye: `cpuset.cpus = N`, `cpuset.cpus.partition = root`, aur file padh ke check kare ki `root` hi likha hai (`root invalid (...)` aaye to boot fail dikhaye).
 - DL service ko us CPU ke cgroup mein daal ke, affinity {N} pe `sched_setattr`.
-- zl-admit ka hisaab ab per-CPU: har RT CPU pe ~0.95 (1.0 - fair_server 0.05), aur ek CPU ka bacha hua budget doosre CPU ke task ko nahi milta.
+- zl-admitd ka hisaab ab per-CPU: har RT CPU pe ~0.95 (1.0 - fair_server 0.05), aur ek CPU ka bacha hua budget doosre CPU ke task ko nahi milta.
 
 ## Aage
 

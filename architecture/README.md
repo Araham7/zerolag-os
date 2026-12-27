@@ -25,10 +25,10 @@ flowchart TB
     ROOT --> TST["tests/"]
     ROOT --> CI["ci/"]
     BOOT --> B1["boot-img/, u-boot/, initramfs/"]
-    KER --> K1["config/, cmdline/, rtpm/, tracepoints/, patches/"]
+    KER --> K1["config/, cmdline/, rt-power/, tracepoints/, patches/"]
     KER --> K2["drivers/: touch, panel, audio, sensors, camera, gpio"]
     BRD --> BR1["poco-f1/, sim/"]
-    INIT --> I1["manifests/, cgroups/, zlctl/"]
+    INIT --> I1["manifests/, cgroups/, zl-ctl/"]
     HWD --> H1["tree/, backends/: sim, gpiod, evdev, iio, alsa, drm, v4l2, dsp"]
     RING --> R0["zl-ring.md (poora design)"]
     RING --> R1["include/, src/, proto/, tests/, bench/"]
@@ -37,7 +37,7 @@ flowchart TB
     SVC --> S2["gnss/, net/, modem/, fingerprint/, power/"]
     SDK --> D1["libzl/, zl-log/, examples/imu-scope/"]
     SEC --> SE1["sandbox/, verified-boot/"]
-    TOOLS --> T1["zlhw/, zl-trace/, zl-link-host/, bench/"]
+    TOOLS --> T1["zl-hw/, zl-trace/, zl-link-host/, bench/"]
     RFS --> RF1["buildroot-external/, updates/"]
     TST --> TS1["unit/, latency/, hil/"]
 ```
@@ -56,7 +56,7 @@ flowchart TB
 | 7 | Media services | [`services/`](services/) (audio, sensord, camd, gnss, net, modem, fingerprint) |
 | 8 | App model, RT contracts | [`services/admit/`](services/admit/), [`sdk/`](sdk/) |
 | 9 | Security, capability tokens | [`services/cap/`](services/cap/), [`security/`](security/) |
-| 10 | zl-link | [`services/link/`](services/link/), [`tools/zl-link-host/`](tools/zl-link-host/) |
+| 10 | zl-linkd | [`services/link/`](services/link/), [`tools/zl-link-host/`](tools/zl-link-host/) |
 | cross-cutting | trace, log, build, updates, power | [`tools/zl-trace/`](tools/zl-trace/), [`sdk/zl-log/`](sdk/zl-log/), [`rootfs/`](rootfs/), [`rootfs/updates/`](rootfs/updates/), [`services/power/`](services/power/) |
 
 ## Rules

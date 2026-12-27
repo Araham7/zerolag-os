@@ -18,9 +18,9 @@ Kernel mainline Linux ka fork rahega (PREEMPT_RT on), aur uske upar ka har hissa
 
 ```mermaid
 flowchart TB
-    L10["Layer 10: zl-link (phone se PC tak low-latency data)"]
-    L9["Layer 9: zl-cap (capability tokens, security)"]
-    L8["Layer 8: App model, RT contracts, zl-admit"]
+    L10["Layer 10: zl-linkd (phone se PC tak low-latency data)"]
+    L9["Layer 9: zl-capd (capability tokens, security)"]
+    L8["Layer 8: App model, RT contracts, zl-admitd"]
     L7["Layer 7: Media services (audio, sensors, camera, GPS)"]
     L6["Layer 6: zl-compositor (DRM/KMS display + input)"]
     L5["Layer 5: zl-ring IPC (zero-copy ring buffers)"]
@@ -64,9 +64,9 @@ Har phase ke aakhir mein ek gate hai, jo pass hue bina aage nahi badhna. Phase 0
 | zl-compositor v0: DRM/KMS atomic, double buffer, flip time (C, bina libdrm) | ho gaya (QEMU TCG, virtio-gpu): screen pe window, 300/300 flip, 0 missed vblank | [code](architecture/compositor/README.md), [result](architecture/compositor/qemu/results/2026-12-27-first-window.md) |
 | UI toolkit: pehle apna zl-ui, phir LVGL, phir Qt/Flutter (Wayland bridge se) | faisla ho gaya, code baaki | [`architecture/compositor/`](architecture/compositor/README.md) |
 | Asli latency number (arm64 KVM ya phone) | baaki | |
-| `zl-rtpm`, power policy | baaki | |
+| `zl-rt-power`, power policy | baaki | |
 | `zl-init`: PID 1 ka pehla version (C) | ho gaya (QEMU TCG): mounts, boot pe zl-rtsetup, main program, orphans saaf (0 zombie), respawn, power off; galat boot line pe bhi boot chalta hai | [code](architecture/init/zl-init/README.md), [result](architecture/kernel/qemu/results/2026-12-27-zl-init.md) |
-| zl-ring, zl-init (services, manifests, zlctl), zl-hwd sim | design ho gaya, code baaki | [`docs/architecture.md`](docs/architecture.md) |
+| zl-ring, zl-init (services, manifests, zl-ctl), zl-hwd sim | design ho gaya, code baaki | [`docs/architecture.md`](docs/architecture.md) |
 
 QEMU TCG ke latency number emulator ke hain, kernel ke nahi: TCG se sirf ye pakka hota hai ki config aur boot line sahi kaam karti hai.
 

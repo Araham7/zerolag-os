@@ -23,7 +23,7 @@ zl-ring ZeroLag OS ka "data ka highway" hai: ek process sample likhta hai, doosr
 13. [Security](#security)
 14. [Failure aur crash cases](#failure-aur-crash-cases)
 15. [Versioning](#versioning)
-16. [libzlring API](#libzlring-api)
+16. [libzl-ring API](#libzl-ring-api)
 17. [Ring ka size kaise chunein](#ring-ka-size-kaise-chunein)
 18. [Performance targets](#performance-targets)
 19. [Test plan](#test-plan)
@@ -43,13 +43,13 @@ zl-ring ZeroLag OS ka "data ka highway" hai: ek process sample likhta hai, doosr
 3. **Hot path pe zero syscall, zero malloc, zero page fault:** push aur pop sirf memory loads/stores. Syscall sirf tab jab koi reader so raha ho aur use jagana ho.
 4. **Har sample ka timestamp:** `ts_ns` hardware ke paas liya gaya (driver IRQ ya kernel buffer se), taaki har hop ki latency naapi ja sake.
 5. **Crash-safe:** koi reader ya producer kabhi bhi mar jaaye, baaki ka data galat nahi padha jaata, aur system bina reboot ke theek ho jaata hai.
-6. **Security:** reader ring ka data sirf padh sakta hai, likh nahi sakta; koi app doosri app ke reader state ko chhoo nahi sakti; ring zl-cap ke token ke bina nahi milta.
+6. **Security:** reader ring ka data sirf padh sakta hai, likh nahi sakta; koi app doosri app ke reader state ko chhoo nahi sakti; ring zl-capd ke token ke bina nahi milta.
 7. **Portable:** pura design laptop (x86_64) pe bhi chalta hai, taaki Phase 0 phone ke bina ho sake. ARM64 pe bhi wahi code.
 
 **Non-goals (v1 mein nahi):**
 
 - Kai producers ek ring pe (MPMC). Do sources hain to do rings.
-- Machine ke bahar (network). Wo zl-link (Layer 10) ka kaam hai, jo zl-ring ka ek normal reader hai.
+- Machine ke bahar (network). Wo zl-linkd (Layer 10) ka kaam hai, jo zl-ring ka ek normal reader hai.
 - Har reader ke liye guaranteed delivery. Reliable reader sirf `DROP_NEWEST` policy mein aur sirf trusted readers ke liye (dekho [Policies](#policies-overwrite-ya-drop)).
 - Bade buffers ki copy. Camera frame, display buffer ring mein copy nahi hote, sirf unka descriptor jaata hai.
 
@@ -59,7 +59,7 @@ zl-ring ZeroLag OS ka "data ka highway" hai: ek process sample likhta hai, doosr
 | --- | --- |
 | producer | wo ek thread jo ring mein likhta hai (jaise zl-hwd ka iio backend thread) |
 | reader | ring padhne wala; ek process mein ek ring ke kai reader handle ho sakte hain, par har handle ek hi thread use kare |
-| broker | jo ring banata hai, readers ko jodta hai aur control socket chalata hai. Aksar producer ka hi process (zl-hwd, zl-audio) |
+| broker | jo ring banata hai, readers ko jodta hai aur control socket chalata hai. Aksar producer ka hi process (zl-hwd, zl-audiod) |
 | position | har sample ka 64-bit number, 0 se shuru, kabhi wrap nahi hota |
 | slot | ring ka ek dabba, fixed size. Position `p` slot `p & (slot_count - 1)` mein jaata hai |
 | head | agla position jo producer likhega. `head` se pehle ke saare positions publish ho chuke |
@@ -283,7 +283,7 @@ Broker ki apni private table (shared nahi) mein har reader ke liye: `pidfd`, app
 | `ZL_POLICY_OVERWRITE` (default) | producer sabse purana slot overwrite karta hai, kabhi nahi rukta | sensors, touch, audio capture, camera descriptors: jahan purana data bekaar hai | agle sample pe `ZL_F_RING_LOST`, aur `lost` counter |
 | `ZL_POLICY_DROP_NEWEST` | producer naya sample chhod deta hai jab tak sabse dheema *reliable* reader jagah na bana de | zl-log, control events, app se service tak audio playback jaisa jahan har sample chahiye | producer agle likhe sample pe `ZL_F_DROPPED` lagata hai, aur header ka `dropped` counter |
 
-**Reliable reader:** sirf `DROP_NEWEST` ring mein matlab rakhta hai. Producer sirf reliable readers ka `tail` dekhta hai. Ek reliable reader agar ruk jaaye to producer naye samples chhodne lagta hai (sabke liye), isliye `ZL_RD_RELIABLE` flag sirf broker deta hai aur sirf trusted readers ko (jaise zl-log ka flusher, zl-audio). Normal app kabhi reliable nahi hoti. Non-reliable readers `DROP_NEWEST` ring mein bhi overwrite ki tarah lost count karte hain.
+**Reliable reader:** sirf `DROP_NEWEST` ring mein matlab rakhta hai. Producer sirf reliable readers ka `tail` dekhta hai. Ek reliable reader agar ruk jaaye to producer naye samples chhodne lagta hai (sabke liye), isliye `ZL_RD_RELIABLE` flag sirf broker deta hai aur sirf trusted readers ko (jaise zl-log ka flusher, zl-audiod). Normal app kabhi reliable nahi hoti. Non-reliable readers `DROP_NEWEST` ring mein bhi overwrite ki tarah lost count karte hain.
 
 Producer kabhi bhi kisi reader ka wait (spin ya sleep) nahi karta, dono policies mein. Ye goal 2 ki guarantee hai.
 
@@ -721,8 +721,8 @@ Parser rules: har `len` ko bache hue bytes se check karo, strings NUL ke bina aa
 flowchart TB
     A["app: zl_stream_open('/hw/gyro', 1000 Hz)"] --> B["libzl: connect /run/zl/hw.sock, HELLO"]
     B --> C["zl-hwd: SO_PEERPIDFD, uid; HELLO_ACK"]
-    C --> D["libzl: OPEN + zl-cap token fd"]
-    D --> E{"zl-hwd: token zl-cap se verify"}
+    C --> D["libzl: OPEN + zl-capd token fd"]
+    D --> E{"zl-hwd: token zl-capd se verify"}
     E -->|"galat"| ERR["ERROR EPERM"]
     E -->|"sahi: node, verbs, max_rate"| F{"rate aur reader slot milega?"}
     F -->|"nahi"| ERR2["ERROR ERANGE ya EBUSY + REASON"]
@@ -754,9 +754,9 @@ Seals jo har data memfd pe hone chahiye: `F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_F
 
 Prototype check (Linux 6.18, throwaway code): `F_SEAL_FUTURE_WRITE` lagne ke baad usi memfd ka `PROT_WRITE` mmap `EPERM` se fail hua, aur producer ki pehle wali writable mapping likhti rahi.
 
-### zl-cap ka hook
+### zl-capd ka hook
 
-`OPEN` ke saath app ka capability token fd aata hai (architecture.md Layer 9). Ye ring ka hissa nahi, par ring ka darwaza yahi hai. Ek proposal (zl-cap ke apne doc mein final karna): token fd ek `socketpair` ka end hai jo zl-cap ne banaya. App ise khud nahi bana sakti. zl-hwd ye fd apne trusted socket se zl-cap ko bhejta hai, zl-cap `fstat` se `(st_dev, st_ino)` apni table mein dhoondh ke batata hai ki token kis app UID ka hai, kis node, verbs aur max rate ke liye, aur expiry kab hai. zl-hwd token ki app UID ko `SO_PEERCRED` ki UID se bhi milata hai.
+`OPEN` ke saath app ka capability token fd aata hai (architecture.md Layer 9). Ye ring ka hissa nahi, par ring ka darwaza yahi hai. Ek proposal (zl-capd ke apne doc mein final karna): token fd ek `socketpair` ka end hai jo zl-capd ne banaya. App ise khud nahi bana sakti. zl-hwd ye fd apne trusted socket se zl-capd ko bhejta hai, zl-capd `fstat` se `(st_dev, st_ino)` apni table mein dhoondh ke batata hai ki token kis app UID ka hai, kis node, verbs aur max rate ke liye, aur expiry kab hai. zl-hwd token ki app UID ko `SO_PEERCRED` ki UID se bhi milata hai.
 
 ### Revoke
 
@@ -778,7 +778,7 @@ Ek baat saaf samajh lo: kisi doosre process ki `mmap` ko zabardasti hataya nahi 
 | zyada rate ka data padhna | ring hi us rate ka nahi milta (ek ring = ek rate) |
 | bahut saare OPEN | broker per-app ring aur reader limit rakhta hai |
 
-**Untrusted producer (jaise app se zl-audio tak playback ring):** reader (zl-audio) maan ke chalta hai ki data region mein kuch bhi ho sakta hai:
+**Untrusted producer (jaise app se zl-audiod tak playback ring):** reader (zl-audiod) maan ke chalta hai ki data region mein kuch bhi ho sakta hai:
 
 - Geometry (`slot_size`, `slot_count`, `mask`) attach ke waqt ek baar copy, validate (power of 2, 64 ka multiple, size `fstat` se milta hai), aur uske baad shared header se kabhi nahi padhi jaati.
 - Slot ka index hamesha `& mask` se, apni copy ke mask se. Out-of-bounds read namumkin.
@@ -833,7 +833,7 @@ flowchart LR
     E -->|"haan"| OK["attach ho gaya"]
 ```
 
-## libzlring API
+## libzl-ring API
 
 Do headers: `zl_ring.h` (structs, cold path declarations) aur `zl_ring_hot.h` (`static inline` hot path, taaki inline ho). Library sirf ring sambhalti hai; socket, tokens aur node naam `libzl` aur zl-hwd ka kaam hain.
 
@@ -1111,25 +1111,25 @@ Ye section 24 Dec 2026 ki baat-cheet ke "zl-ring v2" suggestions ko design mein 
 | Har reader ka apna wake word | nahi (khula sawaal tha) | header page mein per-reader wake words |
 | RT reader spin apne core pe | haan (`ZL_WAIT_SPIN`) | ARM64 `wfe` wala low-power spin |
 | PROT_READ, memfd seals, mlock, huge pages | haan | badlaav nahi |
-| Audio dataflow graph | nahi | zl-audio ka graph, ek RT thread, ek period |
-| Ring mirroring (zl-link + PTP) | nahi | PC pe wahi ring, wahi API |
+| Audio dataflow graph | nahi | zl-audiod ka graph, ek RT thread, ek period |
+| Ring mirroring (zl-linkd + PTP) | nahi | PC pe wahi ring, wahi API |
 
 ```mermaid
 flowchart TB
-    API["libzlring: ek API (open, attach, pop, wait, stats)"] --> K{"header.kind"}
+    API["libzl-ring: ek API (open, attach, pop, wait, stats)"] --> K{"header.kind"}
     K -->|"ZL_KIND_QUEUE"| Q["queue: SPMC ring, har sample<br/>audio, IMU, touch"]
     K -->|"ZL_KIND_MAILBOX"| MB["mailbox: triple buffer, sirf sabse naya<br/>light, proximity, battery"]
     K -->|"ZL_KIND_DESC"| DS["descriptor: ring mein dmabuf id<br/>camera, display"]
     Q --> HDR["common header: generation, schema_hash, clock index, health"]
     MB --> HDR
     DS --> HDR
-    HDR --> GRAPH["upar: zl-audio dataflow graph"]
-    HDR --> MIRROR["upar: zl-link mirror, PC pe same API"]
+    HDR --> GRAPH["upar: zl-audiod dataflow graph"]
+    HDR --> MIRROR["upar: zl-linkd mirror, PC pe same API"]
 ```
 
 ### 1. Teen stream kinds, ek API
 
-Teeno kinds ka control plane (`OPEN`, `OPEN_ACK`, fds, seals, zl-cap token) aur attach ke checks same hain. Sirf data region ka layout aur pop ka matlab alag hai. `OPEN_ACK` mein `KIND` TLV aata hai aur header ke `kind` field se milna chahiye.
+Teeno kinds ka control plane (`OPEN`, `OPEN_ACK`, fds, seals, zl-capd token) aur attach ke checks same hain. Sirf data region ka layout aur pop ka matlab alag hai. `OPEN_ACK` mein `KIND` TLV aata hai aur header ke `kind` field se milna chahiye.
 
 | Kind | Data region | Reader ko kya milta hai | Producer kabhi rukta hai? | Kab use karo |
 | --- | --- | --- | --- | --- |
@@ -1236,9 +1236,9 @@ struct zl_trace_blk {             /* 16 bytes, sirf ZL_FEAT_TRACE wale rings mei
 };
 ```
 
-Har value `ts_ns` se delta hai (32-bit = 4.29 s tak), aur reader apna pop time khud jodta hai. Har slot 16 bytes bada hota hai, isliye ye debug build ya "har Nth sample" sampling ke liye; production mein band. `zlctl latency` aur zl-trace inhi se har hop ka p50/p99 dikhate hain.
+Har value `ts_ns` se delta hai (32-bit = 4.29 s tak), aur reader apna pop time khud jodta hai. Har slot 16 bytes bada hota hai, isliye ye debug build ya "har Nth sample" sampling ke liye; production mein band. `zl-ctl latency` aur zl-trace inhi se har hop ka p50/p99 dikhate hain.
 
-**Health counters:** producer ke (header line 2 aur ek nayi line): `pushes`, `dropped`, `wakes`, `max_push_ns` (reserve se commit tak, sabse bada). Reader ke (uske page mein): `pops`, `lost`, `max_lag` (sabse bada `head - tail`), `max_pop_ns`. Ye sab relaxed atomics hain aur `STATS` message aur `zlctl` se padhe jaate hain. Max values ko reset karne ke liye `STATS_REQ` mein `RESET_MAX` flag.
+**Health counters:** producer ke (header line 2 aur ek nayi line): `pushes`, `dropped`, `wakes`, `max_push_ns` (reserve se commit tak, sabse bada). Reader ke (uske page mein): `pops`, `lost`, `max_lag` (sabse bada `head - tail`), `max_pop_ns`. Ye sab relaxed atomics hain aur `STATS` message aur `zl-ctl` se padhe jaate hain. Max values ko reset karne ke liye `STATS_REQ` mein `RESET_MAX` flag.
 
 ### 3. Speed ke liye
 
@@ -1269,13 +1269,13 @@ alignas(ZL_CACHELINE) struct { _Atomic uint32_t word; uint8_t _pad[60]; } wake[Z
 
 Reader `i` apne `wake[i].word` pe `FUTEX_WAIT` karta hai (RO mapping pe chalta hai). Producer sirf un readers ko jagata hai jinka `in_wait == 1`: `wake[i].word++` phir `FUTEX_WAKE(&wake[i].word, 1)`. Fayda: koi thundering herd nahi, aur jo reader `in_wait` jhooth-mooth set rakhe, uska nuksaan sirf ek syscall per push tak. Kharcha: agar teen reader so rahe hain to teen syscalls. 16 lines × 64 B = 1 KiB header page ke reserved hisse mein aa jaata hai. `ZL_FEAT_PER_READER_WAKE` feature bit, aur benchmark se tay karo default kaunsa **(guess: 1-2 sone wale readers pe per-reader behtar, zyada pe shared)**.
 
-**RT reader ka spin apne core pe:** `ZL_WAIT_SPIN` sirf isolated RT core pe (zl-admit isi shart pe deta hai). ARM64 pe busy loop ki jagah low-power spin: `head` ya slot seq ko exclusive load (`ldaxr`) se padho aur `wfe` karo; jab producer us cache line pe likhta hai to exclusive monitor clear hota hai aur core jaag jaata hai. Linux kernel arm64 pe `smp_cond_load_acquire` mein yahi tareeka use karta hai. Is spin ki wake latency aur bijli ka kharcha phone pe naapna **(guess)**. x86 laptop pe `pause` instruction, ya naye Intel CPUs pe `umonitor`/`umwait`.
+**RT reader ka spin apne core pe:** `ZL_WAIT_SPIN` sirf isolated RT core pe (zl-admitd isi shart pe deta hai). ARM64 pe busy loop ki jagah low-power spin: `head` ya slot seq ko exclusive load (`ldaxr`) se padho aur `wfe` karo; jab producer us cache line pe likhta hai to exclusive monitor clear hota hai aur core jaag jaata hai. Linux kernel arm64 pe `smp_cond_load_acquire` mein yahi tareeka use karta hai. Is spin ki wake latency aur bijli ka kharcha phone pe naapna **(guess)**. x86 laptop pe `pause` instruction, ya naye Intel CPUs pe `umonitor`/`umwait`.
 
 **Memory:** readers ke liye `PROT_READ`, memfd seals, `mlock` aur huge pages v1 mein jaise likhe hain waise hi ([Security](#security), [Ring ka size kaise chunein](#ring-ka-size-kaise-chunein)). v2 mein badlaav nahi.
 
 ### 4. Audio ke liye dataflow graph
 
-zl-audio mein mic se filter se speaker tak ki chain ek hi RT thread mein, ek period ke andar, order se chalti hai. Graph ke andar nodes ke beech koi zl-ring aur koi wake nahi: ek node ka output seedha agle node ka input buffer hai (same thread, same cache). zl-ring sirf graph ki seema pe hai, jahan apps audio dete ya lete hain.
+zl-audiod mein mic se filter se speaker tak ki chain ek hi RT thread mein, ek period ke andar, order se chalti hai. Graph ke andar nodes ke beech koi zl-ring aur koi wake nahi: ek node ka output seedha agle node ka input buffer hai (same thread, same cache). zl-ring sirf graph ki seema pe hai, jahan apps audio dete ya lete hain.
 
 ```mermaid
 flowchart LR
@@ -1293,26 +1293,26 @@ flowchart LR
 **Design:**
 
 - **Ek cycle:** ALSA period ka interrupt (ya `snd_pcm_mmap` ka avail) cycle shuru karta hai. Thread graph ke nodes ko topological order mein ek ke baad ek chalata hai, har node ka `process(in, out, frames)`, phir ALSA ko output deta hai. Ye JACK aur PipeWire ke "process cycle" jaisa idea hai.
-- **Budget:** har node apna worst-case kharcha (µs per period) batata hai. zl-admit naya node (jaise naye app ka stream) tabhi jodta hai jab saare nodes ka total thread ke `SCHED_DEADLINE` runtime ke andar ho. Overrun pe `SIGXCPU` (zl-init wala raasta) aur us node ka miss counter.
-- **Graph ki seema pe zl-ring:** app ka playback ring `DROP_NEWEST` hai jisme zl-audio reliable reader hai (app pehle likhti hai, graph har cycle mein ek period padhta hai). Data na ho (app late) to us app ka input us cycle ke liye silence, aur app ko `underrun` count. Capture ke liye app reader hai, overwrite policy.
+- **Budget:** har node apna worst-case kharcha (µs per period) batata hai. zl-admitd naya node (jaise naye app ka stream) tabhi jodta hai jab saare nodes ka total thread ke `SCHED_DEADLINE` runtime ke andar ho. Overrun pe `SIGXCPU` (zl-init wala raasta) aur us node ka miss counter.
+- **Graph ki seema pe zl-ring:** app ka playback ring `DROP_NEWEST` hai jisme zl-audiod reliable reader hai (app pehle likhti hai, graph har cycle mein ek period padhta hai). Data na ho (app late) to us app ka input us cycle ke liye silence, aur app ko `underrun` count. Capture ke liye app reader hai, overwrite policy.
 - **Graph badalna:** node jodna/hatana control thread karta hai, RT thread nahi. Naya graph alag banta hai, phir RT thread cycle ke shuru mein ek atomic pointer swap se use leta hai. Purana graph grace period ke baad free (v1 ke `qs_gen` jaisa).
 - **Kabhi nahi:** RT thread mein malloc, lock, file I/O, ya kisi app ka wait.
 
-### 5. Ring mirroring (zl-link + PTP)
+### 5. Ring mirroring (zl-linkd + PTP)
 
-zl-link phone ke kisi ring ka reader banta hai aur PC pe wahi ring bana deta hai: same header, same `schema_hash`, same API. PC ki app ke liye fark nahi ki data laptop ka hai ya phone ka.
+zl-linkd phone ke kisi ring ka reader banta hai aur PC pe wahi ring bana deta hai: same header, same `schema_hash`, same API. PC ki app ke liye fark nahi ki data laptop ka hai ya phone ka.
 
 ```mermaid
 flowchart LR
     subgraph PHONE["phone"]
-        PR["zl-ring: /hw/gyro"] --> LR["zl-link: normal reader"]
+        PR["zl-ring: /hw/gyro"] --> LR["zl-linkd: normal reader"]
         LR --> PK["packets: positions + samples (batch)"]
     end
     PK -->|"USB FunctionFS / NCM / WiFi"| HOST["PC: zl-link-host"]
     PTP["PTP-style time sync: phone ka offset"] -.-> HOST
     subgraph PC["PC"]
         HOST --> MR["mirror zl-ring: same schema_hash, generation"]
-        MR --> PA["PC app: libzlring, same API"]
+        MR --> PA["PC app: libzl-ring, same API"]
     end
 ```
 
@@ -1341,8 +1341,8 @@ v2 ki cheezein v1 milestones ke upar aati hain:
 1. M2 ke saath: `schema_hash`, `generation`, `period_ns` header mein (layout pehle din se final rakhne ke liye).
 2. M3 ke saath: per-reader wake word (shared word se benchmark compare).
 3. M7 ke baad: batch publish aur cached head (benchmark dikhaye fayda tab).
-4. zl-audio (Phase 4-5) ke saath: dataflow graph.
-5. zl-link (Phase 6) ke saath: mirroring aur sparse rings.
+4. zl-audiod (Phase 4-5) ke saath: dataflow graph.
+5. zl-linkd (Phase 6) ke saath: mirroring aur sparse rings.
 6. Mailbox: pehle aasaan raasta (4-slot queue + `pop_latest`), asli triple buffer sirf zaroorat pe.
 7. Trace block aur clock index: zl-trace ke saath.
 
@@ -1356,8 +1356,8 @@ Ye abhi tay nahi hain; code ya naap ke baad decide karna:
 4. **dmabuf reclaim** atke hue reader se: kya force reclaim theek hai, ya reader ko "claim" karna chahiye? Compositor ke scanout buffers ke liye khaas dhyan.
 5. **Push mein `dmb ish`:** kya `DROP_NEWEST` + sirf reliable readers wale rings mein seqlock hata ke ye bachaya jaaye (feature bit)?
 6. **`ZL_MAX_READERS = 16`** kaafi hai ya `active_mask` 64-bit kare.
-7. **Rust:** agar services Rust mein likhni hain, to `libzlring` ka Rust port same layout ke saath (`#[repr(C)]`, `AtomicU64`) ya C library ka binding.
-8. **zl-cap token ka asli format** (upar socketpair wala proposal zl-cap doc mein final hoga).
+7. **Rust:** agar services Rust mein likhni hain, to `libzl-ring` ka Rust port same layout ke saath (`#[repr(C)]`, `AtomicU64`) ya C library ka binding.
+8. **zl-capd token ka asli format** (upar socketpair wala proposal zl-capd doc mein final hoga).
 
 ## architecture.md se kya badla
 

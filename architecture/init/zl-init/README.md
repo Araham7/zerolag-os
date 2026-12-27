@@ -1,6 +1,6 @@
 # init/zl-init/: zl-init, ZeroLag OS ka PID 1
 
-Kernel ke baad sabse pehle chalne wala program, C mein ([`zl-init.c`](zl-init.c), ek file, sirf libc, ~260 line). Ye pehla chhota version hai: service manifests, `zlctl` aur watchdog baad mein judenge.
+Kernel ke baad sabse pehle chalne wala program, C mein ([`zl-init.c`](zl-init.c), ek file, sirf libc, ~260 line). Ye pehla chhota version hai: service manifests, `zl-ctl` aur watchdog baad mein judenge.
 
 ```mermaid
 flowchart TB
@@ -42,6 +42,6 @@ QEMU test initramfs ise `/sbin/zl-init` pe rakhta hai. `ZL_INIT=1 ./run-qemu.sh`
 
 - service manifests (`/etc/zl/services/*.toml`) padh ke services chalana, `after` ka order
 - `SCHED_DEADLINE` budget har service pe, `SIGXCPU` miss counter
-- `zlctl` control socket, watchdog
+- `zl-ctl` control socket, watchdog
 
 Wapas: [init/](../README.md)

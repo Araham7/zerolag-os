@@ -100,7 +100,7 @@ Pehla result: [`results/2026-12-27-rt-cores-noise.md`](results/2026-12-27-rt-cor
 
 ## SCHED_DEADLINE test (`zl.test=dl`)
 
-Audio jaisa task kernel ko bolta hai "har 10 ms mein mujhe 2 ms CPU chahiye, aur 10 ms ke andar". Kernel ye guarantee tabhi deta hai jab sab DL tasks ka total CPU ki capacity mein aaye; warna naye task ko mana (`EBUSY`). zl-admit (Layer 8) isi ke upar banega.
+Audio jaisa task kernel ko bolta hai "har 10 ms mein mujhe 2 ms CPU chahiye, aur 10 ms ke andar". Kernel ye guarantee tabhi deta hai jab sab DL tasks ka total CPU ki capacity mein aaye; warna naye task ko mana (`EBUSY`). zl-admitd (Layer 8) isi ke upar banega.
 
 ```mermaid
 flowchart LR

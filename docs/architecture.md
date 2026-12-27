@@ -16,7 +16,7 @@ Paanch design rules jo har layer pe lagenge:
 
 Naam rakhne ke niyam (programs, libraries, C code, options, git, docs, version): [`naming.md`](naming.md). Seedhe, kaam batane wale naam.
 
-Layers neeche se upar: Boot chain, zl-kernel, board package aur drivers, zl-init, Hardware Tree (zl-hwd), zl-ring IPC, zl-compositor (display + input), media services (audio, sensors, camera, GPS), app model aur RT contracts, capability security, aur zl-link (PC tak low-latency data). Har layer ke section mein likha hai: wo kya karti hai, uska design aur interfaces, kaise banana hai, aur kya test karna hai.
+Layers neeche se upar: Boot chain, zl-kernel, board package aur drivers, zl-init, Hardware Tree (zl-hwd), zl-ring IPC, zl-compositor (display + input), media services (audio, sensors, camera, GPS), app model aur RT contracts, capability security, aur zl-linkd (PC tak low-latency data). Har layer ke section mein likha hai: wo kya karti hai, uska design aur interfaces, kaise banana hai, aur kya test karna hai.
 
 Ye doc architecture ka plan hai, final decision nahi. Jo cheezein abhi guess hain, unpe “guess” likha hai.
 
@@ -33,13 +33,13 @@ flowchart TB
     end
 
     subgraph SYS["System services (userspace, tumhare likhe)"]
-        ADM["zl-admit: admission control"]
-        CAP["zl-cap: capability tokens"]
+        ADM["zl-admitd: admission control"]
+        CAP["zl-capd: capability tokens"]
         COMP["zl-compositor: DRM/KMS + input"]
-        AUD["zl-audio"]
+        AUD["zl-audiod"]
         SEN["zl-sensord"]
         CAM["zl-camd"]
-        LINK["zl-link: USB gadget + PTP"]
+        LINK["zl-linkd: USB gadget + PTP"]
         HWD["zl-hwd: Hardware Tree /hw"]
         INIT["zl-init: PID 1, latency budgets"]
     end
@@ -90,7 +90,7 @@ flowchart TB
     LINK --> PC["PC: same clock, timestamped data"]
 ```
 
-Sabse zaroori raasta: driver se `zl-hwd`, wahan se `zl-ring`, aur ring se seedha app ya `zl-link`. Is raaste pe koi copy nahi hoti, aur har hop ka time naapa jaata hai.
+Sabse zaroori raasta: driver se `zl-hwd`, wahan se `zl-ring`, aur ring se seedha app ya `zl-linkd`. Is raaste pe koi copy nahi hoti, aur har hop ka time naapa jaata hai.
 
 ## Layer 0: Boot chain
 
@@ -162,7 +162,7 @@ isolcpus=managed_irq,6-7 nohz_full=6-7 rcu_nocbs=6-7 irqaffinity=0-3
 
 **Tumhare apne kernel changes (fork mein):**
 
-1. **zl-rtpm driver:** RT cores ke deep idle states band karna (per-CPU PM QoS `pm_qos_resume_latency_us`), unki frequency fix karna, aur thermal throttling aane se pehle userspace ko warning dena.
+1. **zl-rt-power driver:** RT cores ke deep idle states band karna (per-CPU PM QoS `pm_qos_resume_latency_us`), unki frequency fix karna, aur thermal throttling aane se pehle userspace ko warning dena.
 2. **SCHED\_DEADLINE ka use:** Linux mein `SCHED_DEADLINE` (runtime, deadline, period) pehle se hai aur iska apna admission test hai. Tumhara RT contract system (Layer 8) isi ke upar banega, naya scheduler likhne ki zaroorat nahi.
 3. **Latency tracepoints:** driver IRQ se userspace tak ke har hop pe tracepoint, jaise `zl_hw_sample`, `zl_ring_push`. Ye Layer 4 aur 5 ke timestamps se match honge.
 4. **Tumhare drivers:** Layer 2 ke saare drivers `drivers/` ke sahi subsystem folder mein, alag commits mein.
@@ -240,7 +240,7 @@ allowed = ["in", "out"]
 | GPIO | gpiolib | `/dev/gpiochipN` (libgpiod v2) | DTS mein free lines dhoondhna |
 | GPS | modem/DSP ke andar (QMI) | gnss subsystem ya QMI | firmware pe depend |
 | Fingerprint | SPI + aksar TrustZone app | vendor specific | kai phones pe namumkin |
-| USB | USB gadget (configfs) | ACM, RNDIS, FunctionFS | zl-link (Layer 10) |
+| USB | USB gadget (configfs) | ACM, RNDIS, FunctionFS | zl-linkd (Layer 10) |
 
 **Driver likhne ka tareeka (har driver ke liye same):**
 
@@ -264,19 +264,19 @@ zl-init tumhara PID 1 hai, systemd ki jagah. Iska khaas kaam: har service ko usk
 flowchart TB
     P0["Phase 0: mount /proc /sys /dev, cgroup2, pstore"] --> P1["Phase 1: zl-rtsetup: zl.rt6, zl.rt7 (root partition, ek CPU ek),<br/>background kaam + IRQ housekeeping pe; zl.ui (4-5), zl.normal (0-3)"]
     P1 --> P2["Phase 2: zl-hwd start, /hw tree ready hone ka wait"]
-    P2 --> P3["Phase 3: RT services: zl-audio, zl-sensord (SCHED_DEADLINE)"]
-    P3 --> P4["Phase 4: zl-compositor, zl-cap, zl-admit"]
+    P2 --> P3["Phase 3: RT services: zl-audiod, zl-sensord (SCHED_DEADLINE)"]
+    P3 --> P4["Phase 4: zl-compositor, zl-capd, zl-admitd"]
     P4 --> P5["Phase 5: launcher aur apps"]
     P5 --> RUN["Running: watchdog, deadline-miss counter, restart policy"]
     RUN -->|"service crash"| RST["restart ya safe mode"]
     RST --> RUN
 ```
 
-**Service manifest** (har service ki ek file, `/etc/zl/services/zl-audio.toml`):
+**Service manifest** (har service ki ek file, `/etc/zl/services/zl-audiod.toml`):
 
 ```toml
-name = "zl-audio"
-exec = "/usr/lib/zl/zl-audio"
+name = "zl-audiod"
+exec = "/usr/lib/zl/zl-audiod"
 class = "rt"            # rt | ui | normal
 after = ["zl-hwd"]
 
@@ -300,7 +300,7 @@ restart = "always"
 - **cgroup v2 cpuset partitions:** har RT CPU ka apna `zl.rt<N>` cgroup: `cpuset.cpus` = N (jaise 6 aur 7 alag alag) aur `cpuset.cpus.partition` = `root`. Har partition ka apna root domain banta hai, to `SCHED_DEADLINE` ka hisaab har CPU ka alag, aur DL thread ek CPU pe pin ho sakta hai. zl-init partition likhne ke baad file padh ke check kare ki `root` hi aaya (`root invalid (...)` = boot fail). QEMU test (27 Dec, [result](../architecture/kernel/qemu/results/2026-12-27-cpuset-partition.md)): `root` partition se har CPU pe 0.95 ka alag hisaab mila aur pin chala; `isolated` partition mein CPUs ek saanjhe default root domain mein jaate hain (ek CPU pe DL `EPERM`), isliye DL CPUs ke liye `isolated` nahi; aur boot line mein `isolcpus=domain` ho to `root` partition banta hi nahi, isliye boot line se `domain` hataya. Partition ke baad zl-init workqueue cpumask, unbound kernel threads aur IRQs housekeeping pe bhejta hai, aur check karta hai ki RT CPUs pe koi unbound kernel thread nahi bacha ([noise result](../architecture/kernel/qemu/results/2026-12-27-partition-noise.md)). RT CPUs ka bantwara: audio/touch ke IRQ threads (FIFO) ek RT CPU pe, bhaari DL kaam doosre pe, kyunki DL class FIFO se upar hai aur usi CPU pe IRQ thread ko rok deti hai ([IRQ + DL result](../architecture/kernel/qemu/results/2026-12-27-irq-thread-dl.md)).
 - **Budget se scheduler:** `policy = "deadline"` pe zl-init `sched_setattr()` se `SCHED_DEADLINE` lagata hai. Kernel khud check karta hai ki total budget CPU ki capacity se zyada na ho; zyada ho to call fail hoti hai aur zl-init service ko start nahi karta (pehli admission control yahin hai).
 - **Deadline miss pakadna:** `SCHED_FLAG_DL_OVERRUN` lagao, to budget se zyada chalne pe thread ko `SIGXCPU` milta hai. zl-init har service ka miss counter rakhta hai.
-- **Main loop:** ek hi `epoll` loop: `signalfd` (child exit, SIGXCPU reports), `timerfd` (watchdog), aur ek control socket (`/run/zl/init.sock`) jisse `zlctl` command chalti hai.
+- **Main loop:** ek hi `epoll` loop: `signalfd` (child exit, SIGXCPU reports), `timerfd` (watchdog), aur ek control socket (`/run/zl/init.sock`) jisse `zl-ctl` command chalti hai.
 - **Language:** C mein likho (tumhara firmware background, kam dependencies). Bas ek baat: PID 1 crash = poora phone reboot, isliye isse chhota rakho, parser simple rakho, aur har error pe crash nahi balki log.
 
 **Kaise banana hai:**
@@ -311,7 +311,7 @@ restart = "always"
 3. cgroup banane aur `cpuset` likhne ka code.
 4. `sched_setattr` wrapper (glibc mein seedha function nahi hai, `syscall(SYS_sched_setattr, ...)` se).
 5. Dependency order (`after = [...]`) ke liye simple topological sort.
-6. `zlctl status` command jo har service ka state, CPU, budget aur deadline misses dikhaye.
+6. `zl-ctl status` command jo har service ka state, CPU, budget aur deadline misses dikhaye.
 
 **Test:**
 
@@ -400,7 +400,7 @@ struct zl_sample_hdr {
 
 **Kaise banana hai:**
 
-1. Pehle `sim` aur `gpiod` backend (sabse aasaan), aur ek `zlhw` CLI: `zlhw ls /hw`, `zlhw cat /hw/gpio/12`, `zlhw stream /hw/gyro --rate 200`.
+1. Pehle `sim` aur `gpiod` backend (sabse aasaan), aur ek `zl-hw` CLI: `zl-hw ls /hw`, `zl-hw cat /hw/gpio/12`, `zl-hw stream /hw/gyro --rate 200`.
 2. Phir `evdev` (touch) aur `iio` (sensors). IIO ke liye triggered buffer + `/dev/iio:deviceN` se block read.
 3. Phir `alsa` (mic, speaker) aur `drm` (display config).
 4. Sabse baad `v4l2` (camera) aur `dsp`.
@@ -457,7 +457,7 @@ struct zl_ring_hdr {
 
 **Kaise banana hai:**
 
-1. `libzlring` C library: `zl_ring_create`, `zl_ring_attach`, `zl_ring_push`, `zl_ring_pop`, `zl_ring_wait`. Sirf header-only hot path functions, taaki inline ho sakein.
+1. `libzl-ring` C library: `zl_ring_create`, `zl_ring_attach`, `zl_ring_push`, `zl_ring_pop`, `zl_ring_wait`. Sirf header-only hot path functions, taaki inline ho sakein.
 2. Pehle laptop pe do processes ke beech test karo (ye poori tarah portable hai), phir phone pe.
 3. Control socket server zl-hwd mein, client `libzl` mein.
 
@@ -517,7 +517,7 @@ Ye services Hardware Tree ke upar baithti hain aur “kachcha” data ko kaam ka
 
 ```mermaid
 flowchart LR
-    MIC["/hw/mic/0"] --> AG["zl-audio graph: 1 ms period"]
+    MIC["/hw/mic/0"] --> AG["zl-audiod graph: 1 ms period"]
     APPA["app audio rings"] --> AG
     AG --> MIX["mixer + volume + limiter"]
     MIX --> SPK["/hw/speaker/0"]
@@ -530,7 +530,7 @@ flowchart LR
 
 | Service | Kya karti hai | Design ka khaas point | Mushkil kitni |
 | --- | --- | --- | --- |
-| zl-audio | mic, speaker, app streams ka mix | ALSA ko seedha mmap mode mein chalao (`snd_pcm_mmap_begin`), 48 kHz pe 48 frame (1 ms) period, 2-3 periods buffer; `SCHED_DEADLINE` thread RT core pe; ASoC mixer controls se routing | medium: machine driver aur routing phone ke hisaab se |
+| zl-audiod | mic, speaker, app streams ka mix | ALSA ko seedha mmap mode mein chalao (`snd_pcm_mmap_begin`), 48 kHz pe 48 frame (1 ms) period, 2-3 periods buffer; `SCHED_DEADLINE` thread RT core pe; ASoC mixer controls se routing | medium: machine driver aur routing phone ke hisaab se |
 | zl-sensord | gyro + accel fusion, step, orientation | Madgwick ya complementary filter (tumhare IMU mocap ka kaam yahan seedha kaam aayega); output ek virtual node `/hw/orientation` | aasaan, agar sensors I2C pe hain; DSP ke peeche hon to mushkil |
 | zl-camd | camera stream, focus, exposure | Qualcomm CAMSS driver se raw Bayer frames milte hain; ISP ka hardware hissa open nahi hai, isliye debayer, white balance, noise filter GPU shader se (software ISP). libcamera mein bhi aisa software ISP hai, use padh ke apna likho | sabse mushkil |
 | GPS | location | Qualcomm phones mein GPS modem ke andar hai (QMI location service). Agar phone pe na chale to bench pe ek USB ya UART GNSS module (u-blox jaisa) ka backend bana do, taaki upar ka API same rahe | mushkil, firmware pe depend |
@@ -543,7 +543,7 @@ flowchart LR
 **Kaise banana hai:**
 
 1. Audio: `aplay`/`arecord` se pehle hardware chalao, phir apna mmap loop, phir mixer graph.
-2. Sensors: `zlhw stream /hw/gyro` chalne lage, tab fusion.
+2. Sensors: `zl-hw stream /hw/gyro` chalne lage, tab fusion.
 3. Camera: pehle V4L2 se raw frame file mein save karo, PC pe debayer karke dekho ki image theek hai, tabhi GPU ISP likho.
 4. GPS, fingerprint, modem: sabse aakhir mein, aur sirf jahan phone support kare.
 
@@ -559,7 +559,7 @@ ZeroLag ka sabse naya idea yahi hai: app chalne se pehle OS se ek contract maang
 
 ```mermaid
 flowchart TB
-    REQ["app: contract request"] --> PARSE["zl-admit: manifest padho"]
+    REQ["app: contract request"] --> PARSE["zl-admitd: manifest padho"]
     PARSE --> C1{"CPU budget: RT cores pe sum(runtime/period) limit ke andar?"}
     C1 -->|"nahi"| OFFER["DENY + counter-offer: '500 Hz de sakta hoon'"]
     C1 -->|"haan"| C2{"hardware: node itna rate de sakta hai?"}
@@ -604,9 +604,9 @@ hw = ["/hw/gyro", "/hw/accel"]
 
 **Design:**
 
-- **Admission ka hisaab:** CPU ke liye `SCHED_DEADLINE` ka hi test (har root domain mein sum of runtime/period ek limit ke andar). zl-kernel (7.3) pe naapa: `sched_rt_runtime_us = 1000000` (limit 100%), lekin har CPU pe kernel ka `fair_server` (normal tasks ke liye DL server, 50 ms / 1 s) 5% pehle se leta hai, to DL ke liye ~95% bachta hai. QEMU mein CPU 2-3 pe 2 ms / 10 ms ke 9 task mile, 10th `EBUSY` ([result](../architecture/kernel/qemu/results/2026-12-27-sched-deadline.md)). zl-admit ko apne hisaab mein fair\_server ka hissa bhi ghataana hai. Har RT CPU ka `root` cpuset partition hone pe hisaab per-CPU hai: QEMU mein har CPU pe 4 task (0.2 ke) mile, 5th `EBUSY`, aur CPU 2 bhara hone pe bhi CPU 3 pe 4 ([partition result](../architecture/kernel/qemu/results/2026-12-27-cpuset-partition.md)). To zl-admit pehle task ke liye RT CPU chunta hai (jahan budget bacha ho), phir usi CPU ke 0.95 mein check karta hai. zl-admit pehle khud hisaab lagata hai taaki counter-offer de sake, phir kernel se asli thread pe lagata hai.
+- **Admission ka hisaab:** CPU ke liye `SCHED_DEADLINE` ka hi test (har root domain mein sum of runtime/period ek limit ke andar). zl-kernel (7.3) pe naapa: `sched_rt_runtime_us = 1000000` (limit 100%), lekin har CPU pe kernel ka `fair_server` (normal tasks ke liye DL server, 50 ms / 1 s) 5% pehle se leta hai, to DL ke liye ~95% bachta hai. QEMU mein CPU 2-3 pe 2 ms / 10 ms ke 9 task mile, 10th `EBUSY` ([result](../architecture/kernel/qemu/results/2026-12-27-sched-deadline.md)). zl-admitd ko apne hisaab mein fair\_server ka hissa bhi ghataana hai. Har RT CPU ka `root` cpuset partition hone pe hisaab per-CPU hai: QEMU mein har CPU pe 4 task (0.2 ke) mile, 5th `EBUSY`, aur CPU 2 bhara hone pe bhi CPU 3 pe 4 ([partition result](../architecture/kernel/qemu/results/2026-12-27-cpuset-partition.md)). To zl-admitd pehle task ke liye RT CPU chunta hai (jahan budget bacha ho), phir usi CPU ke 0.95 mein check karta hai. zl-admitd pehle khud hisaab lagata hai taaki counter-offer de sake, phir kernel se asli thread pe lagata hai.
 - **Hardware ka hisaab:** har node ki max rate aur bandwidth `hwmap.toml` se. Do apps ek hi gyro ko 1 kHz aur 100 Hz pe maangen to hardware 1 kHz pe chalega aur doosri ko decimate karke milega.
-- **Thermal:** RT cores garam hone pe throttle hue to guarantee toot jayegi. Isliye zl-admit thermal zones (`/sys/class/thermal`) padhta hai aur ek “sustainable” budget rakhta hai, burst budget nahi.
+- **Thermal:** RT cores garam hone pe throttle hue to guarantee toot jayegi. Isliye zl-admitd thermal zones (`/sys/class/thermal`) padhta hai aur ek “sustainable” budget rakhta hai, burst budget nahi.
 - **App isolation:** har app apne cgroup mein (CPU aur memory limit), apne mount namespace mein (sirf apna folder dikhe), aur sirf zl sockets tak pahunch.
 - **SDK (`libzl`):** C API pehle, baad mein C++/Rust bindings:
 
@@ -629,7 +629,7 @@ for (;;) {
 **Kaise banana hai:**
 
 1. Pehle contract ke bina apps (sirf `libzl` stream API).
-2. Phir `zl-admit` daemon: sirf CPU check, phir hardware check, phir thermal.
+2. Phir `zl-admitd` daemon: sirf CPU check, phir hardware check, phir thermal.
 3. Counter-offer logic aur renegotiation sabse aakhir mein.
 4. Ek demo app: “IMU scope” jo gyro graph dikhaye aur apna deadline miss counter bhi.
 
@@ -640,11 +640,11 @@ for (;;) {
 
 ## Layer 9: Security aur capability tokens
 
-ZeroLag mein koi app seedha `/dev` ko nahi chhoo sakta. Hardware tak pahunchne ka ek hi raasta hai: zl-cap se mila capability token, jo ek file descriptor hota hai. File descriptor ko koi app bana ya guess nahi kar sakta, kernel khud iski guarantee deta hai.
+ZeroLag mein koi app seedha `/dev` ko nahi chhoo sakta. Hardware tak pahunchne ka ek hi raasta hai: zl-capd se mila capability token, jo ek file descriptor hota hai. File descriptor ko koi app bana ya guess nahi kar sakta, kernel khud iski guarantee deta hai.
 
 ```mermaid
 flowchart LR
-    APP["app (apna UID, seccomp, Landlock)"] -->|"maango: /hw/mic stream"| CAP["zl-cap"]
+    APP["app (apna UID, seccomp, Landlock)"] -->|"maango: /hw/mic stream"| CAP["zl-capd"]
     CAP --> POL{"manifest mein hai + user ne haan bola?"}
     POL -->|"nahi"| NO["deny + log"]
     POL -->|"haan"| TOK["token fd: node + verbs + rate + expiry"]
@@ -664,14 +664,14 @@ struct zl_cap {
     uint64_t expires_ns;   /* 0 = jab tak app chale */
     uint32_t app_uid;
 };
-/* app ke paas sirf fd hai; struct zl-cap ke andar rehta hai */
+/* app ke paas sirf fd hai; struct zl-capd ke andar rehta hai */
 ```
 
 **Layers of defence:**
 
 | Level | Kya | Kaise |
 | --- | --- | --- |
-| Hardware access | sirf zl-hwd ke paas device files | `/dev` nodes ka group `zlhw`, sirf zl-hwd us group mein |
+| Hardware access | sirf zl-hwd ke paas device files | `/dev` nodes ka group `zl-hw`, sirf zl-hwd us group mein |
 | App identity | har app ka alag Linux UID | install pe UID diya jaata hai |
 | Syscalls | app wahi syscalls kare jo chahiye | seccomp-bpf filter, `libzl` khud lagata hai |
 | Files | app sirf apna folder dekhe | mount namespace + Landlock |
@@ -680,14 +680,14 @@ struct zl_cap {
 
 **Design ke points:**
 
-- **Revoke turant:** user permission waapas le to zl-cap zl-hwd ko bolta hai, aur us app ka ring band. App ke paas fd bachta hai par wo kisi kaam ka nahi.
+- **Revoke turant:** user permission waapas le to zl-capd zl-hwd ko bolta hai, aur us app ka ring band. App ke paas fd bachta hai par wo kisi kaam ka nahi.
 - **Rate bhi permission hai:** app ko gyro 100 Hz pe mila hai to wo 1 kHz nahi le sakta. Isse battery aur privacy dono bachte hain (tez sensor data se kabhi kabhi baatein aur keystrokes tak andaza lagaya ja sakta hai).
 - **TrustZone tumhare haath mein nahi:** Qualcomm phones mein TrustZone vendor ka signed code hai. Isliye hardware-backed keystore aur fingerprint matching jaise kaam ZeroLag mein waise nahi milenge jaise Android mein. Ye honest limit hai.
 
 **Kaise banana hai:**
 
 1. Pehle UID per app aur `/dev` permissions (sabse sasta, sabse bada fayda).
-2. Phir zl-cap daemon aur fd-based tokens.
+2. Phir zl-capd daemon aur fd-based tokens.
 3. Phir seccomp aur Landlock profiles `libzl` mein.
 4. Sabse aakhir mein verified boot, kyunki development ke time ye har build ko dheema karega.
 
@@ -696,13 +696,13 @@ struct zl_cap {
 - Ek “evil” test app likho jo seedha `/dev/snd` khole, bina token mic maange, aur zyada rate maange: teeno fail hone chahiye.
 - Mic chalte hue permission revoke karo: stream 1 frame ke andar band ho aur indicator hate.
 
-## Layer 10: zl-link (phone se PC tak data)
+## Layer 10: zl-linkd (phone se PC tak data)
 
-zl-link kisi bhi `/hw` stream ko PC tak bhejta hai, aur dono ki ghadi ek kar deta hai, taaki PC ko har sample ka sahi time pata ho. Latency kabhi zero nahi hogi, isliye asli target hai: kam aur stable latency, aur bilkul sahi timestamp.
+zl-linkd kisi bhi `/hw` stream ko PC tak bhejta hai, aur dono ki ghadi ek kar deta hai, taaki PC ko har sample ka sahi time pata ho. Latency kabhi zero nahi hogi, isliye asli target hai: kam aur stable latency, aur bilkul sahi timestamp.
 
 ```mermaid
 flowchart LR
-    RING["zl-ring: /hw/gyro, /hw/mic ..."] --> LNK["zl-link daemon (RT core)"]
+    RING["zl-ring: /hw/gyro, /hw/mic ..."] --> LNK["zl-linkd daemon (RT core)"]
     LNK --> FFS["USB gadget: FunctionFS, apna vendor interface"]
     LNK --> NCM["USB gadget: NCM Ethernet"]
     LNK --> WIFI["WiFi: UDP"]
@@ -746,7 +746,7 @@ struct zl_link_pkt {
 **Kaise banana hai:**
 
 1. configfs se USB gadget: pehle ACM (console) + NCM, phir ek FunctionFS function apne protocol ke liye.
-2. Phone pe zl-link: OPEN stream, ring se padho, batch banao (jaise 1 ms ke samples ek packet mein), bulk endpoint pe likho.
+2. Phone pe zl-linkd: OPEN stream, ring se padho, batch banao (jaise 1 ms ke samples ek packet mein), bulk endpoint pe likho.
 3. PC pe `zl-link-host` (C ya Python + libusb): packets padho, `seq` gap check karo, CSV ya live plot.
 4. Phir time sync: pehle tareeka 1, phir SOF wala experiment.
 
@@ -769,7 +769,7 @@ Ye paanch hisse kisi ek layer ke nahi hain, par inke bina baaki layers ko test y
 
 **Battery ke baare mein seedhi baat:** RT cores ko kabhi deep sleep na hone dena aur fix frequency pe rakhna battery khayega. Isliye “RT island hamesha on” ki jagah “contract ho tab on” wala design rakho: koi hard ya firm contract nahi hai to RT cores bhi normal power saving mein jaayein.
 
-**Latency dashboard:** `zlctl latency` command jo har chain ka live p50, p99 aur max dikhaye: touch-to-flip, mic-to-speaker, gyro-to-app, gyro-to-PC. Ye numbers ZeroLag ka asli “spec sheet” banenge.
+**Latency dashboard:** `zl-ctl latency` command jo har chain ka live p50, p99 aur max dikhaye: touch-to-flip, mic-to-speaker, gyro-to-app, gyro-to-PC. Ye numbers ZeroLag ka asli “spec sheet” banenge.
 
 ## zerolag-os repo layout
 
@@ -793,9 +793,9 @@ zerolag-os/                   # main repo
   kernel/
     zl-base.config
     patches/                  # kernel repo ki patch series ki copy, review ke liye
-  init/                       # zl-init/ (PID 1) + rtsetup/ (zl-rtsetup) + zlctl
+  init/                       # zl-init/ (PID 1) + rtsetup/ (zl-rtsetup) + zl-ctl
   hwd/                        # zl-hwd + backends/{iio,gpiod,evdev,alsa,drm,v4l2,dsp,sim}
-  ring/                       # libzlring (header-only hot path)
+  ring/                       # libzl-ring (header-only hot path)
   compositor/                 # zl-compositor + zl-display protocol
   services/
     audio/ sensord/ camd/ admit/ cap/ link/
@@ -803,7 +803,7 @@ zerolag-os/                   # main repo
     libzl/                    # C API
     examples/imu-scope/
   tools/
-    zlhw/                     # CLI: ls, cat, stream
+    zl-hw/                     # CLI: ls, cat, stream
     zl-trace/                 # trace converter, latency report
     zl-link-host/             # PC side reader
     bench/                    # photodiode + ESP32 latency rig firmware
@@ -829,20 +829,20 @@ Sabse pehla kaam phone pe nahi, laptop pe hai: IPC, init aur Hardware Tree ka si
 
 ```mermaid
 flowchart TB
-    P0["Phase 0: laptop pe. libzlring, zl-init, zl-hwd sim, QEMU aarch64"] --> G0{"Gate: ring latency histogram, init QEMU mein boot"}
+    P0["Phase 0: laptop pe. libzl-ring, zl-init, zl-hwd sim, QEMU aarch64"] --> G0{"Gate: ring latency histogram, init QEMU mein boot"}
     G0 --> P1["Phase 1: phone unlock, mainline kernel fastboot boot, USB console"]
     P1 --> G1{"Gate: USB pe shell, ramoops crash log"}
-    G1 --> P2["Phase 2: zl-kernel RT: config, CPU isolation, rtpm"]
+    G1 --> P2["Phase 2: zl-kernel RT: config, CPU isolation, zl-rt-power"]
     P2 --> G2{"Gate: cyclictest max latency naapa aur docs mein likha"}
     G2 --> P3["Phase 3: Buildroot rootfs + zl-init phone pe"]
-    P3 --> G3{"Gate: zlctl status mein saari services"}
+    P3 --> G3{"Gate: zl-ctl status mein saari services"}
     G3 --> P4["Phase 4: drivers + zl-hwd: GPIO, touch, sensors, panel, audio"]
-    P4 --> G4{"Gate: har node zlhw stream se chale"}
+    P4 --> G4{"Gate: har node zl-hw stream se chale"}
     G4 --> P5["Phase 5: zl-compositor + touch dot demo"]
     P5 --> G5{"Gate: touch-to-flip p99 naapa, photodiode test"}
-    G5 --> P6["Phase 6: zl-link USB + PC host"]
+    G5 --> P6["Phase 6: zl-linkd USB + PC host"]
     P6 --> G6{"Gate: 1 kHz gyro 1 ghanta, zero loss, sync drift naapa"}
-    G6 --> P7["Phase 7: RT contracts, zl-admit, zl-cap"]
+    G6 --> P7["Phase 7: RT contracts, zl-admitd, zl-capd"]
     P7 --> G7{"Gate: overload test me hard contracts safe"}
     G7 --> P8["Phase 8: camera, WiFi, GPS, modem"]
     P8 --> P9["Phase 9: updates A/B, verified boot, power, doosra phone"]
@@ -850,14 +850,14 @@ flowchart TB
 
 **Har phase mein kya karna hai:**
 
-1. **Phase 0 (laptop):** `libzlring` aur uske tests; `zl-init` ko `qemu-system-aarch64 -M virt` pe ek RT kernel ke saath boot karo (pehla version ho gaya, 27 Dec); `zl-hwd` ka `sim` backend aur `zlhw` CLI. Isme phone ki zaroorat bilkul nahi.
+1. **Phase 0 (laptop):** `libzl-ring` aur uske tests; `zl-init` ko `qemu-system-aarch64 -M virt` pe ek RT kernel ke saath boot karo (pehla version ho gaya, 27 Dec); `zl-hwd` ka `sim` backend aur `zl-hw` CLI. Isme phone ki zaroorat bilkul nahi.
 2. **Phase 1 (phone bring-up):** phone lo aur bootloader unlock karo. postmarketOS ka kernel config aur DTS ek reference ki tarah padho (copy nahi, samajhne ke liye). `fastboot boot` se mainline kernel + initramfs, USB `ttyGS0` console.
-3. **Phase 2 (RT kernel):** `zl/7.3.y` branch, config fragments, command line, `zl-rtpm`. cyclictest aur rtla se numbers. (QEMU mein pehle se ho gaya: branch, `zl-base.config`, RT cores ki command line, osnoise/timerlat test, SCHED\_DEADLINE test, har RT CPU ka `root` cpuset partition (alag DL hisaab), partition ke saath noise check aur background kaam housekeeping pe, IRQ thread + DL ek CPU pe ka test, ye setup C program `zl-rtsetup` mein, aur `zl-init` PID 1 jo boot pe ise chalata hai. Phone pe numbers aur `zl-rtpm` baaki.)
+3. **Phase 2 (RT kernel):** `zl/7.3.y` branch, config fragments, command line, `zl-rt-power`. cyclictest aur rtla se numbers. (QEMU mein pehle se ho gaya: branch, `zl-base.config`, RT cores ki command line, osnoise/timerlat test, SCHED\_DEADLINE test, har RT CPU ka `root` cpuset partition (alag DL hisaab), partition ke saath noise check aur background kaam housekeeping pe, IRQ thread + DL ek CPU pe ka test, ye setup C program `zl-rtsetup` mein, aur `zl-init` PID 1 jo boot pe ise chalata hai. Phone pe numbers aur `zl-rt-power` baaki.)
 4. **Phase 3 (rootfs + init):** Buildroot external tree, rootfs userdata pe, zl-init PID 1. U-Boot wala Option B yahin lagao.
-5. **Phase 4 (drivers + /hw):** order: GPIO, touch, panel (`modetest`), sensors, audio. Har driver ke baad `hwmap.toml` mein entry aur `zlhw stream` test.
+5. **Phase 4 (drivers + /hw):** order: GPIO, touch, panel (`modetest`), sensors, audio. Har driver ke baad `hwmap.toml` mein entry aur `zl-hw stream` test.
 6. **Phase 5 (display):** compositor ka chhota version, touch dot demo, frame timestamps, photodiode + ESP32 rig.
 7. **Phase 6 (PC link):** configfs gadget, FunctionFS protocol, `zl-link-host`, time sync.
-8. **Phase 7 (contracts + security):** zl-admit, zl-cap, per-app UID, seccomp.
+8. **Phase 7 (contracts + security):** zl-admitd, zl-capd, per-app UID, seccomp.
 9. **Phase 8 (baaki hardware):** camera (raw frame pehle), WiFi, GPS, modem.
 10. **Phase 9 (product jaisa):** A/B updates, verified boot, power policy, aur ek doosre phone ka board package, taaki “har phone pe chale” wala idea sach mein test ho.
 

@@ -39,7 +39,7 @@ flowchart LR
 ## Design ke liye matlab
 
 - **Audio IRQ thread aur bhaari DL kaam alag RT CPU pe.** Jaise phone pe CPU 6: audio/touch ke IRQ threads (FIFO) + halke kaam, CPU 7: bhaari DL kaam (frame deadline, sensor fusion). Ye TCG mein bhi saaf dikha.
-- Agar ek hi CPU pe dono rakhne pade, to us CPU ke DL tasks ka **runtime chhota** rakho (lambi job ki jagah chhote tukde): IRQ thread ki sabse lambi der lagbhag ek DL job ke runtime jitni hoti hai. zl-admit ko IRQ wale CPU pe max runtime ki seema rakhni chahiye. Asli fayda phone pe naap ke tay karna.
+- Agar ek hi CPU pe dono rakhne pade, to us CPU ke DL tasks ka **runtime chhota** rakho (lambi job ki jagah chhote tukde): IRQ thread ki sabse lambi der lagbhag ek DL job ke runtime jitni hoti hai. zl-admitd ko IRQ wale CPU pe max runtime ki seema rakhni chahiye. Asli fayda phone pe naap ke tay karna.
 - IRQ thread ko CPU pe pin karna: driver load ke baad `/proc/irq/N/smp_affinity_list` (IRQ ke saath uska thread bhi wahi CPU leta hai). Ye zl-hwd ka kaam.
 
 ## Aage
