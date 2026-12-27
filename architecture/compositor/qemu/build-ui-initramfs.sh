@@ -35,8 +35,9 @@ fi
 mkdir -p "$ROOT"/{proc,sys,dev,tmp,usr/bin}
 make -C "$HERE/../src" CROSS_COMPILE="$CC_PREFIX" >/dev/null
 make -C "$HERE/../protocol" CROSS_COMPILE="$CC_PREFIX" >/dev/null
-cp "$HERE/../src/zl-compositor" "$HERE/../protocol/zl-display-demo" "$ROOT/usr/bin/"
-"${CC_PREFIX}strip" "$ROOT/usr/bin/zl-compositor" "$ROOT/usr/bin/zl-display-demo"
+make -C "$HERE/../ui" CROSS_COMPILE="$CC_PREFIX" >/dev/null
+cp "$HERE/../src/zl-compositor" "$HERE/../protocol/zl-display-demo" "$HERE/../ui/zl-ui-demo" "$ROOT/usr/bin/"
+"${CC_PREFIX}strip" "$ROOT/usr/bin/zl-compositor" "$ROOT/usr/bin/zl-display-demo" "$ROOT/usr/bin/zl-ui-demo"
 install -m 755 "$HERE/init" "$ROOT/init"
 ( cd "$ROOT" && find . | cpio -o -H newc --quiet | gzip -9 > "$WORK/initramfs-ui.cpio.gz" )
 ls -lh "$WORK/initramfs-ui.cpio.gz"

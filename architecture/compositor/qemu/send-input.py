@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """send-input.py: QEMU ke QMP socket se nakli mouse/touch bhejna (test ke liye).
 
-Use: send-input.py QMP_SOCKET LOG_FILE tablet|touch [WAIT_TEXT]
+Use: send-input.py QMP_SOCKET LOG_FILE tablet|touch|ui [WAIT_TEXT]
+ui = zl-ui-demo ke liye: log se widgets ki jagah ("zl-ui: widget ...") padh ke slider ko
+10% se 80% tak kheenchta hai, Wi-Fi toggle pe ek tap, aur button pe 3 tap.
 LOG_FILE mein WAIT_TEXT (default "zl-input:") dikhne tak rukta hai, phir ~3 second tak ek gol raasta
 (100 baar/second) chalata hai: tablet = button daba ke ghumana, touch = ek ungli.
 """
@@ -48,6 +50,35 @@ def mtt(t, x, y, tid=1):
                    for ax, v in (("x", x), ("y", y))]
 
 cmd("qmp_capabilities")
+
+if kind == "ui":
+    import re
+    log = open(log_path, errors="ignore").read()
+    sw, sh = map(int, re.search(r"display (\d+)x(\d+)", log).groups())
+    wid = {m[1]: tuple(map(int, m[2:6])) for m in
+           re.findall(r'zl-ui: widget \d+ (\w+) "([^"]*)" at (-?\d+) (-?\d+) (\d+) (\d+)', log) for _ in [0]
+           for m in [(m[0], m[1], m[2], m[3], m[4], m[5])]}
+    def to_abs(x, y):
+        return int(x * 32767 / (sw - 1)), int(y * 32767 / (sh - 1))
+    def touch(points, hold=0.06):
+        for i, (x, y) in enumerate(points):
+            ax, ay = to_abs(x, y)
+            cmd("input-send-event", {"events": mtt("begin" if i == 0 else "data", ax, ay)})
+            time.sleep(0.01 if i else hold)
+        time.sleep(hold)
+        cmd("input-send-event", {"events": mtt("end", 0, 0, -1)})
+        time.sleep(0.15)
+    x, y, w, h = wid["Brightness"]
+    ty = y + 40
+    touch([(int(x + 14 + (w - 28) * (0.1 + 0.7 * i / 30)), ty) for i in range(31)])
+    x, y, w, h = wid["Wi-Fi"]
+    touch([(x + w - 30, y + h // 2)])
+    x, y, w, h = wid["Tap me"]
+    for _ in range(3):
+        touch([(x + w // 2, y + h // 2)])
+    print("send-input: ui script bheja (slider 10->80%, Wi-Fi tap, 3 button tap)")
+    sys.exit(0)
+
 N = 300
 pts = [(int(16384 + 9000 * math.cos(2 * math.pi * i / N * 1.5)),
         int(16384 + 9000 * math.sin(2 * math.pi * i / N * 1.5))) for i in range(N)]

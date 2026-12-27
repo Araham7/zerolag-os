@@ -13,12 +13,15 @@ done
 echo "== zl-ui test: kernel $(uname -r)"
 ls /dev/dri/ 2>/dev/null || echo "!! /dev/dri nahi (kernel mein virtio-gpu on hai?)"
 ARGS="--frames $FRAMES --hold $HOLD --margin-us $MARGIN --rt-prio $RTPRIO --cpu $CPU"
-if [ "$APP" = demo ]; then
-  # compositor apps ke liye socket kholta hai, phir pehla app (drawing demo) judta hai
+APPBIN=
+[ "$APP" = demo ] && APPBIN=zl-display-demo
+[ "$APP" = ui ] && APPBIN=zl-ui-demo
+if [ -n "$APPBIN" ]; then
+  # compositor apps ke liye socket kholta hai, phir app judta hai
   zl-compositor $ARGS --server &
   CPID=$!
   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -S /run/zl/display.sock ] && break; sleep 0.1; done
-  zl-display-demo &
+  $APPBIN &
   wait $CPID
   echo "== zl-compositor exit $?"
   sleep 0.3

@@ -6,10 +6,10 @@ Laptop pe phone ki screen ki jagah QEMU ka `virtio-gpu` chalta hai. GPU nahi cha
 
 - `compositor.config`: kernel ke extra options (`DRM`, `DRM_VIRTIO_GPU`, `VIRTIO_INPUT`, `INPUT_EVDEV`, sab `=y`). `zl-base.config` nahi badalta, ye uske upar lagta hai.
 - `build-ui-kernel.sh`: kernel ka apna `build-kernel.sh` hi chalata hai, `zl-base.config` + `compositor.config` ke saath, alag folder `~/zl-work/build-arm64-ui` mein.
-- `build-ui-initramfs.sh`: busybox + `zl-compositor` + `zl-display-demo` ka chhota initramfs (`~/zl-work/initramfs-ui.cpio.gz`).
+- `build-ui-initramfs.sh`: busybox + `zl-compositor` + `zl-display-demo` + `zl-ui-demo` ka chhota initramfs (`~/zl-work/initramfs-ui.cpio.gz`).
 - `init`: sirf is test ka PID 1 (zl-init nahi). Compositor chala ke band.
-- `run-ui-qemu.sh`: QEMU chalata hai. Settings: `ZL_FRAMES` (kitne frame, default 300), `ZL_HOLD` (aakhri frame kitne second rahe), `ZL_INPUT=touch|tablet|mouse|none` (QEMU ka input device, default touch), `ZL_MARGIN_US` (frame scheduler vblank se kitna pehle jaage, default 5000; 0 = band), `ZL_RT_PRIO` + `ZL_CPU` (SCHED_FIFO priority aur CPU pin), `ZL_APP=demo` (compositor `--server` ke saath, aur `zl-display-demo` app judta hai), `ZL_INPUT_TEST=1` (nakli touch bhej ke latency naapo), `ZL_SHOT=file.png` (aakhri frame ka screenshot), `ZL_VIEW=1` (QEMU ki window khulti hai).
-- `send-input.py`: QEMU ke QMP socket se nakli touch ya tablet events (gol raasta, 100 baar/second).
+- `run-ui-qemu.sh`: QEMU chalata hai. Settings: `ZL_FRAMES` (kitne frame, default 300), `ZL_HOLD` (aakhri frame kitne second rahe), `ZL_INPUT=touch|tablet|mouse|none` (QEMU ka input device, default touch), `ZL_MARGIN_US` (frame scheduler vblank se kitna pehle jaage, default 5000; 0 = band), `ZL_RT_PRIO` + `ZL_CPU` (SCHED_FIFO priority aur CPU pin), `ZL_APP=demo|ui` (compositor `--server` ke saath; `demo` = drawing app, `ui` = zl-ui Settings screen), `ZL_INPUT_TEST=1` (nakli touch bhej ke latency naapo), `ZL_SHOT=file.png` (aakhri frame ka screenshot), `ZL_VIEW=1` (QEMU ki window khulti hai).
+- `send-input.py`: QEMU ke QMP socket se nakli touch ya tablet events (gol raasta, 100 baar/second). `ui` mode log se widgets ki jagah padh ke slider, toggle aur button chalata hai.
 - `results/`: test ke nateeje.
 
 ## Chalana
@@ -23,6 +23,7 @@ sudo apt install qemu-system-arm gcc-aarch64-linux-gnu flex bison bc libssl-dev 
 ZL_FRAMES=300 ./run-ui-qemu.sh                          # serial pe flip summary
 ZL_FRAMES=600 ZL_INPUT_TEST=1 ./run-ui-qemu.sh          # nakli touch + touch->flip latency
 ZL_APP=demo ZL_FRAMES=600 ZL_INPUT_TEST=1 ./run-ui-qemu.sh   # pehla app: touch->app->flip
+ZL_APP=ui ZL_FRAMES=600 ZL_INPUT_TEST=1 ./run-ui-qemu.sh     # zl-ui Settings screen, nakli taps
 ZL_VIEW=1 ZL_INPUT=tablet ZL_FRAMES=3000 ./run-ui-qemu.sh   # window kholo, apne mouse se dot chalao
 ```
 
