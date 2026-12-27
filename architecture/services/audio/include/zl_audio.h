@@ -26,8 +26,13 @@ extern "C" {
 struct zl_audio_play;
 /* slots: ring ke blocks (ms), 2 ki power, 4 .. 1024 (0 = 64). 0 ya -errno (-ECONNREFUSED, -EBUSY full) */
 int  zl_audio_play_open(const char *sock, const char *name, uint32_t slots, struct zl_audio_play **out, char *why, int why_cap);
-/* ek block (48 frames). Jagah na ho to wait_ms tak ruko. 0, -EAGAIN (abhi bhi bhara), -EPIPE (zl-audiod gaya) */
-int  zl_audio_play_write(struct zl_audio_play *p, const int16_t frames[ZL_AUDIO_FRAMES], int wait_ms);
+/* channels: 1 mono, 2 stereo (L R interleaved). zl-audiod dono leta hai; mono app dono speakers pe bajti hai */
+int  zl_audio_play_open_ch(const char *sock, const char *name, uint32_t slots, int channels, struct zl_audio_play **out,
+                           char *why, int why_cap);
+/* ek block: 48 frames = channels * 48 samples. Jagah na ho to wait_ms tak ruko.
+ * 0, -EAGAIN (abhi bhi bhara), -EPIPE (zl-audiod gaya) */
+int  zl_audio_play_write(struct zl_audio_play *p, const int16_t *frames, int wait_ms);
+int  zl_audio_play_channels(const struct zl_audio_play *p);
 /* ring mein kitne block baaki (abhi bajne hain) */
 uint32_t zl_audio_play_queued(const struct zl_audio_play *p);
 /* apna volume (dB); -96 ya kam = mute */

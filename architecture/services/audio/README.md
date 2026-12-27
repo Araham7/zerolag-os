@@ -9,7 +9,7 @@ flowchart LR
     APP["app (libzl-audio)<br/>apna zl-ring, DROP_NEWEST"] -->|"fds: /run/zl/audio-play.sock"| PT["play thread<br/>(attach, jaanch, saaf)"]
     PT -.->|"slot taiyaar"| ST
     APP -->|"blocks (shared memory)"| ST
-    ST --> G["mix + limiter"]
+    ST --> G["stereo mix (L R) + limiter<br/>mono app / mic: dono taraf"]
     G --> SPK["speaker<br/>(sim: 1 ms ghadi)"]
     G --> MON["/audio/out<br/>monitor ring"]
     ST -.->|"mic fifo khaali"| XR["xrun: mic chup,<br/>phir prefill"]
@@ -17,7 +17,7 @@ flowchart LR
 
 ## Apps ki awaaz (playback)
 
-App apna zl-ring banata hai (`DROP_NEWEST`, 48 kHz mono, har sample 1 ms = 48 frames) aur uske fds socket pe zl-audiod ko deta hai. zl-audiod us ring ka **reliable reader** hai, isliye ring bhara ho to app ko ruk ke likhna padta hai: app apne aap zl-audiod ki ghadi se chalti hai, aur ring ka size hi app ki buffer latency hai (8 slots = 8 ms).
+App apna zl-ring banata hai (`DROP_NEWEST`, 48 kHz mono ya stereo, har sample 1 ms = 48 frames) aur uske fds socket pe zl-audiod ko deta hai. zl-audiod us ring ka **reliable reader** hai, isliye ring bhara ho to app ko ruk ke likhna padta hai: app apne aap zl-audiod ki ghadi se chalti hai, aur ring ka size hi app ki buffer latency hai (8 slots = 8 ms).
 
 ```c
 #include "zl_audio.h"
@@ -32,9 +32,10 @@ zl_audio_play_close(p);
 - **App par bharosa nahi:** fds `zl_ring_attach` se jaanche jaate hain (memfd seals, header, format aur schema), aur pop toote header pe `-EPROTO` deta hai: aisi app ka slot chhod diya jaata hai. Socket pe sirf wahi uid (ya root).
 - **Mix:** mic x gain + saari apps float mein jodi jaati hain, phir poore mix pe limiter (0.9), isliye do zor ki apps bhi clip nahi karti.
 - **Volume:** app apna (`zl_audio_play_volume(p, -6)`) ya volume control kisi bhi app ka id se (`zl_audio_volume_by_id`, `zl-play volume ID DB`). Mix se pehle, 1 ms ki ramp (click nahi), `-96` dB = mute, `+12` dB tak.
-- Abhi resampling nahi: app ko 48 kHz mono deni hai. Stereo aage.
+- **Stereo:** app mono (`pcm_s16_48k`) ya stereo (`pcm_s16_48k_stereo`, L R interleaved) bhej sakti hai: `zl_audio_play_open_ch(..., 2, ...)`. zl-audiod andar hamesha stereo mix karta hai; mono app aur mic dono taraf barabar jaate hain. Speaker `--channels 2` pe stereo, default `--channels 1` pe mono (L + R) / 2, taaki ek speaker wale phone pe stereo app ka koi hissa na chhoote. Limiter wahi naapta hai jo bajega.
+- Abhi resampling nahi: app ko 48 kHz deni hai.
 
-`zl-play` (CLI, libzl-trace ke saath: `ZL_TRACE_DIR` pe app ka ring trace mein, aur `zl-trace stats` app ka push -> pop dikhata hai; buffer 8 ms = p50 ~7.4 ms): `zl-play tone 440 2000 -12` (2 s, -12 dBFS), `zl-play --volume -6 tone ...`, `zl-play volume ID DB`, `zl-play raw file.s16` ya `... | zl-play raw -` (s16le 48 kHz mono), `--slots N` (buffer ms), `--name`, `--sock`.
+`zl-play` (CLI, libzl-trace ke saath: `ZL_TRACE_DIR` pe app ka ring trace mein, aur `zl-trace stats` app ka push -> pop dikhata hai; buffer 8 ms = p50 ~7.4 ms): `zl-play tone 440 2000 -12` (2 s, -12 dBFS), `zl-play --volume -6 tone ...`, `zl-play volume ID DB`, `zl-play raw file.s16` ya `... | zl-play raw -` (s16le 48 kHz mono), `--channels 2` (stereo; raw mein L R interleaved), `--pan -1..1` (tone baayein/daayein, equal power), `--slots N` (buffer ms), `--name`, `--sock`.
 
 **Do threads kyun:** mic ka kaam block ho sakta hai (futex wait, zl-hwd crash pe reconnect, token maangna). Speaker thread kabhi block nahi hota: har 1 ms pe fifo se ek block leta hai. Fifo khaali = **xrun** (chup bajta hai, ginti badhti hai, phir se prefill). Fifo `prefill + 4` se zyada bhar jaaye (latency badh rahi) to purane blocks chhode jaate hain.
 
@@ -42,7 +43,7 @@ zl_audio_play_close(p);
 
 ```sh
 make                 # build/zl-audiod, build/zl-play, build/libzl-audio.a, build/zl-audio-test
-make test            # 17 tests: zl-capd + zl-hwd (sim mic) + zl-audiod alag processes, apps test se
+make test            # 18 tests: zl-capd + zl-hwd (sim mic) + zl-audiod alag processes, apps test se
 make asan
 ./build/zl-audiod --gain-db -6 --prefill 2 --cpu 3 --fifo 80
 ./build/zl-play tone 440 2000 -12
@@ -89,7 +90,7 @@ app 3 music chal_raha played 724 underruns 0 queued_ms 8 gain_db -6.0   # har ap
 
 **Logs:** speaker thread ka har xrun aur mic band/khula [zl-log](../../sdk/zl-log/README.md) se (RT-safe): `zl-log show --name zl-audiod`.
 
-**Aage:** har app ka volume aur stereo, resampling, ALSA mmap backend, `SCHED_DEADLINE` budget, asli phone pe loopback se round-trip.
+**Aage:** resampling (44.1 kHz apps), ALSA mmap backend, `SCHED_DEADLINE` budget, asli phone pe loopback se round-trip.
 
 Design: [`docs/architecture.md`](../../../docs/architecture.md), "Layer 7: Media services".
 

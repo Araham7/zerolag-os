@@ -183,7 +183,7 @@ static void feed_derived(struct hwnode *n, struct derived *d, const void *s, uin
 	d->flags |= fl;
 	d->ts = ts;                     /* window ke aakhri sample ka time */
 	if (++d->cnt < d->decim) return;
-	_Alignas(16) uint8_t out[128];
+	_Alignas(16) uint8_t out[256];
 	memcpy(out, s, n->sz);          /* gps ke fix/sats jaise fields aakhri sample se */
 	if (n->cfg.format == ZL_FMT_VEC3_F32) { struct zl_hw_vec3 *v = (void *)out; v->x = (float)(d->acc[0] / d->decim); v->y = (float)(d->acc[1] / d->decim); v->z = (float)(d->acc[2] / d->decim); }
 	else if (n->cfg.format == ZL_FMT_F32) { struct zl_hw_f32 *v = (void *)out; v->v = (float)(d->acc[0] / d->decim); }
@@ -211,7 +211,7 @@ static void *producer(void *arg)
 
 	uint64_t period = 1000000000ull / n->cfg.rate_hz_max;
 	struct timespec next; clock_gettime(CLOCK_MONOTONIC, &next);
-	_Alignas(16) uint8_t s[128];   /* sabse bada format: PCM 96 bytes */
+	_Alignas(16) uint8_t s[256];   /* sabse bada format: stereo PCM 192 bytes */
 	for (uint64_t i = 0; !g_stop; i++) {
 		next.tv_nsec += (long)period;
 		while (next.tv_nsec >= 1000000000L) { next.tv_nsec -= 1000000000L; next.tv_sec++; }

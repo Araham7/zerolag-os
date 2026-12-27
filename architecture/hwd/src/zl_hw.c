@@ -1,6 +1,7 @@
 /* zl_hw.c: formats, schema hash (SHA-256), sample print. API: ../include/zl_hw.h */
 #include "zl_hw.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const struct { const char *name, *schema; size_t size; } fmts[] = {
@@ -9,6 +10,7 @@ static const struct { const char *name, *schema; size_t size; } fmts[] = {
 	[ZL_FMT_F32] = { "f32", "zl.scalar/1{v:f32}", sizeof(struct zl_hw_f32) },
 	[ZL_FMT_PCM_S16_48K_1MS] = { "pcm_s16_48k", "zl.pcm/1{rate:48000,ch:1,fmt:s16,frames:48}", sizeof(struct zl_hw_pcm) },
 	[ZL_FMT_GPS] = { "gps", "zl.gps/1{lat:f64,lon:f64,alt:f64,fix:u32,sats:u32}", sizeof(struct zl_hw_gps) },
+	[ZL_FMT_PCM_S16_48K_1MS_STEREO] = { "pcm_s16_48k_stereo", "zl.pcm/1{rate:48000,ch:2,fmt:s16,frames:48,interleaved}", sizeof(struct zl_hw_pcm2) },
 	[ZL_FMT_ORIENT] = { "orient", "zl.orient/1{qw:f32,qx:f32,qy:f32,qz:f32,roll:f32,pitch:f32,yaw:f32,flags:u32}", sizeof(struct zl_hw_orient) },
 };
 #define NFMT (int)(sizeof fmts / sizeof fmts[0])
@@ -84,6 +86,11 @@ int zl_hw_format_print(int fmt, const void *p, size_t len, char *out, size_t cap
 		const struct zl_hw_pcm *v = p; int mx = 0;
 		for (int i = 0; i < ZL_HW_PCM_FRAMES; i++) { int a = v->s[i] < 0 ? -v->s[i] : v->s[i]; if (a > mx) mx = a; }
 		return snprintf(out, cap, "48 frames, peak %d, pehla %d", mx, v->s[0]);
+	}
+	case ZL_FMT_PCM_S16_48K_1MS_STEREO: {
+		const struct zl_hw_pcm2 *v = p; int ml = 0, mr = 0;
+		for (int i = 0; i < ZL_HW_PCM_FRAMES; i++) { int a = abs(v->s[2 * i]), b = abs(v->s[2 * i + 1]); if (a > ml) ml = a; if (b > mr) mr = b; }
+		return snprintf(out, cap, "48 frames stereo, peak L %d R %d", ml, mr);
 	}
 	case ZL_FMT_ORIENT: {
 		const struct zl_hw_orient *o = p; const double d = 57.29577951308232;

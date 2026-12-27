@@ -60,12 +60,14 @@ struct app {
 	_Atomic float gain;              /* app ka volume (linear); play thread likhta, speaker thread padhta */
 	float cur;                       /* sirf speaker thread: abhi ka gain (ek block mein dheere badalta, click nahi) */
 	float db;                        /* status ke liye */
+	int ch;                          /* 1 mono, 2 stereo */
 };
 
 static struct {
 	/* config */
 	const char *hw_sock, *cap_sock, *mic, *out_sock, *status, *play_sock;
 	int no_mic;                      /* --mic none: sirf apps */
+	int ch;                          /* speaker/monitor channels: 1 mono (default), 2 stereo */
 	const char *admit_sock;
 	uint32_t admit_rt;               /* >0: speaker thread ka contract zl-admitd se (runtime_us / 1000 us) */
 	int admit_fd, rt_cpu, mic_admit_fd;
@@ -188,18 +190,23 @@ static void *mic_thread(void *arg)
 static double cur_gain = 1.0;          /* limiter ki abhi ki gain (sirf speaker thread) */
 
 /* acc = mic * gain + saari apps (float, isliye jod pe overflow nahi). Limiter poore mix pe. */
-static void limit_out(const float *acc, struct zl_hw_pcm *p)
+/* acc: andar hamesha stereo (L R interleaved, 96). Mono output (--channels 1) = (L + R) / 2.
+ * Limiter output pe (jo bajega usi ka peak). out: ch * 48 samples. */
+static void limit_out(const float *acc, int16_t *out)
 {
+	float m[2 * ZL_HW_PCM_FRAMES]; int n = A.ch * ZL_HW_PCM_FRAMES;
+	if (A.ch == 2) memcpy(m, acc, sizeof m);
+	else for (int k = 0; k < ZL_HW_PCM_FRAMES; k++) m[k] = (acc[2 * k] + acc[2 * k + 1]) * 0.5f;
 	float peak = 0;
-	for (int k = 0; k < ZL_HW_PCM_FRAMES; k++) { float a = fabsf(acc[k]); if (a > peak) peak = a; }
+	for (int k = 0; k < n; k++) { float a = fabsf(m[k]); if (a > peak) peak = a; }
 	double lim = A.limit * 32767.0, g = 1.0;
 	if (peak > lim) { g = lim / peak; A.limited++; }               /* turant neeche (attack 0) */
 	if (g < cur_gain) cur_gain = g;
 	else cur_gain = cur_gain + (g - cur_gain) * 0.05;               /* dheere upar (release ~20 ms) */
 	if (cur_gain > g) cur_gain = g;
-	for (int k = 0; k < ZL_HW_PCM_FRAMES; k++) {
-		long v = lrint(acc[k] * cur_gain);
-		p->s[k] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+	for (int k = 0; k < n; k++) {
+		long v = lrint(m[k] * cur_gain);
+		out[k] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
 	}
 }
 
@@ -218,11 +225,16 @@ static int mix_apps(float *acc)
 			if (q < A.app_prefill) continue;
 			a->playing = 1;
 		}
-		struct zl_sample_hdr h; struct zl_hw_pcm pcm;
+		struct zl_sample_hdr h; struct zl_hw_pcm2 pcm;
 		int l = zl_ring_pop(a->rd, &h, &pcm, sizeof pcm);
-		if (l == (int)sizeof pcm) {
+		int want = a->ch == 2 ? (int)sizeof(struct zl_hw_pcm2) : (int)sizeof(struct zl_hw_pcm);
+		if (l == want) {
 			float g1 = atomic_load_explicit(&a->gain, memory_order_relaxed), g0 = a->cur, dg = (g1 - g0) / ZL_HW_PCM_FRAMES;
-			for (int k = 0; k < ZL_HW_PCM_FRAMES; k++) acc[k] += pcm.s[k] * (g0 + dg * (float)(k + 1));   /* 1 ms ki ramp */
+			for (int k = 0; k < ZL_HW_PCM_FRAMES; k++) {
+				float g = g0 + dg * (float)(k + 1);                      /* 1 ms ki ramp */
+				if (a->ch == 2) { acc[2 * k] += pcm.s[2 * k] * g; acc[2 * k + 1] += pcm.s[2 * k + 1] * g; }
+				else { float v = pcm.s[k] * g; acc[2 * k] += v; acc[2 * k + 1] += v; }   /* mono: dono mein */
+			}
 			a->cur = g1;
 			a->played++; n++;
 			continue;
@@ -233,6 +245,7 @@ static int mix_apps(float *acc)
 			continue;
 		}
 		if (l != -EAGAIN) a->bad++;                        /* galat size / toota ring: app ko chhodo */
+		(void)want;
 		a->playing = 0;
 		atomic_store_explicit(&a->st, 3, memory_order_release);   /* app gaya aur ring khaali, ya ring kharab */
 	}
@@ -253,7 +266,8 @@ static void *spk_thread(void *arg)
 	atomic_store(&A.rt_ready, 1);
 	struct timespec next; clock_gettime(CLOCK_MONOTONIC, &next);
 	uint32_t oseq = 0;
-	struct zl_hw_pcm silence; memset(&silence, 0, sizeof silence);
+	struct zl_hw_pcm2 silence; memset(&silence, 0, sizeof silence);
+	const uint16_t osz = (uint16_t)(A.ch * ZL_HW_PCM_FRAMES * sizeof(int16_t));
 	while (!g_stop) {
 		next.tv_nsec += (long)PERIOD_NS;
 		if (next.tv_nsec >= 1000000000L) { next.tv_nsec -= 1000000000L; next.tv_sec++; }
@@ -265,7 +279,7 @@ static void *spk_thread(void *arg)
 		if (wk > A.wake_max) A.wake_max = wk;
 		A.periods++;
 		ZL_TRACE_BEGIN("period");
-		float acc[ZL_HW_PCM_FRAMES]; memset(acc, 0, sizeof acc);
+		float acc[2 * ZL_HW_PCM_FRAMES]; memset(acc, 0, sizeof acc);    /* andar hamesha stereo */
 		int have_mic = 0; struct blk b;
 		if (!A.no_mic) {
 			uint32_t d = qdepth();
@@ -281,7 +295,7 @@ static void *spk_thread(void *arg)
 				b = A.q[t % FIFO_N];
 				atomic_store_explicit(&A.qt, t + 1, memory_order_release);
 				have_mic = 1;
-				for (int k = 0; k < ZL_HW_PCM_FRAMES; k++) acc[k] = (float)(b.pcm.s[k] * A.gain);
+				for (int k = 0; k < ZL_HW_PCM_FRAMES; k++) acc[2 * k] = acc[2 * k + 1] = (float)(b.pcm.s[k] * A.gain);   /* mic mono: dono mein */
 				/* "speaker pe baja" = ab (T). Latency = mic ke sample ke pal se speaker tak */
 				uint64_t lat = T > b.h.ts_ns ? (T - b.h.ts_ns) / 1000 : 0;
 				A.hist[lat > HIST_US ? HIST_US : lat]++;
@@ -294,11 +308,11 @@ static void *spk_thread(void *arg)
 		if (napps) A.mixed++;
 		if (!have_mic && !napps) {                        /* koi awaaz nahi: chup */
 			A.out_silent++;
-			zl_ring_push(A.out, &silence, sizeof silence, T, oseq++, ZL_AUDIO_F_SILENCE);
+			zl_ring_push(A.out, &silence, osz, T, oseq++, ZL_AUDIO_F_SILENCE);
 		} else {
-			struct zl_hw_pcm o; limit_out(acc, &o);
+			struct zl_hw_pcm2 o; limit_out(acc, o.s);
 			/* monitor: ts = mic ka asli pal (taaki koi bhi poora rasta naap sake), seq = monitor ka apna */
-			zl_ring_push(A.out, &o, sizeof o, have_mic ? b.h.ts_ns : T, oseq++, have_mic ? (b.h.flags & ZL_F_DISCONT) : 0);
+			zl_ring_push(A.out, &o, osz, have_mic ? b.h.ts_ns : T, oseq++, have_mic ? (b.h.flags & ZL_F_DISCONT) : 0);
 		}
 		ZL_TRACE_COUNTER("fifo", qdepth());
 	}
@@ -361,17 +375,21 @@ static void play_accept(void)
 	struct app *a = NULL;
 	for (int i = 0; i < MAX_APPS; i++) if (!atomic_load(&A.app[i].st)) { a = &A.app[i]; break; }
 	if (!a) { A.apps_refused++; snprintf(r, sizeof r, "ERR why=full reason=%d_apps_pehle_se", MAX_APPS); goto refuse; }
-	struct zl_attach_opts o = { .wait_mode = ZL_WAIT_FUTEX, .expect_format = ZL_FMT_PCM_S16_48K_1MS,
-	                            .expect_schema = zl_hw_schema_hash(ZL_FMT_PCM_S16_48K_1MS, "pcm") };
+	struct zl_attach_opts o = { .wait_mode = ZL_WAIT_FUTEX };
 	struct zl_ring_reader *rd;
-	int e = zl_ring_attach(fds[0], fds[1], &o, &rd);      /* seals, header, format jaanchta hai; fds dup */
+	int e = zl_ring_attach(fds[0], fds[1], &o, &rd);      /* seals, header jaanchta hai; fds dup */
 	if (e) { snprintf(r, sizeof r, "ERR why=bad reason=ring_%s", strerror(-e)); goto refuse; }
+	/* format: mono ya stereo PCM, schema bhi usi ka */
+	uint32_t fmt = rd->hdr->sample_format; uint64_t sch = rd->hdr->schema_hash;
+	int ch = fmt == ZL_FMT_PCM_S16_48K_1MS && sch == zl_hw_schema_hash(ZL_FMT_PCM_S16_48K_1MS, "pcm") ? 1
+	       : fmt == ZL_FMT_PCM_S16_48K_1MS_STEREO && sch == zl_hw_schema_hash(ZL_FMT_PCM_S16_48K_1MS_STEREO, "pcm") ? 2 : 0;
+	if (!ch) { zl_ring_detach(rd); snprintf(r, sizeof r, "ERR why=bad reason=ring_Operation_not_supported_(mono/stereo_pcm_chahiye)"); goto refuse; }
 	close(fds[0]); close(fds[1]);
 	const char *nm = strstr(m, "name=");
 	snprintf(a->name, sizeof a->name, "%s", nm ? nm + 5 : "app");
 	a->name[strcspn(a->name, " \n")] = 0;
 	for (char *q = a->name; *q; q++) if ((unsigned char)*q < 0x21 || *q == 0x7f) *q = '_';
-	a->rd = rd; a->fd = c; a->id = ++A.next_id; a->playing = 0;
+	a->rd = rd; a->fd = c; a->id = ++A.next_id; a->playing = 0; a->ch = ch;
 	const char *gd = strstr(m, "gain_db=");
 	a->db = gd ? (float)atof(gd + 8) : 0; if (a->db > 12) a->db = 12;
 	a->cur = a->db <= -96 ? 0 : powf(10.0f, a->db / 20.0f);
@@ -440,7 +458,7 @@ static void write_status(void)
 	fprintf(f, "state %s\nmic %s%s%s\nmic_blocks %llu\nmic_opens %llu\nmic_reconnects %llu\n",
 	        A.state || A.no_mic ? "chal_raha" : "prefill", A.no_mic ? "band" : ms[A.mic_state & 3], on ? "" : " ", on ? "" : A.mic_why, (unsigned long long)A.mic_blocks,
 	        (unsigned long long)A.mic_opens, (unsigned long long)A.mic_reconnects);
-	fprintf(f, "rt %s\n", A.rt_desc);
+	fprintf(f, "rt %s\nchannels %d\n", A.rt_desc, A.ch);
 	if (!A.no_mic) fprintf(f, "mic_rt %s\n", A.mic_rt_desc);
 	fprintf(f, "periods %llu\nplayed %llu\nsilence %llu\nxruns %llu\ndropped %llu\nlimited %llu\nlate_ticks %llu\nfifo %u\nprefill %u\n",
 	        (unsigned long long)A.periods, (unsigned long long)A.played, (unsigned long long)A.silence, (unsigned long long)A.xruns,
@@ -457,9 +475,9 @@ static void write_status(void)
 		struct app *a = &A.app[i];
 		int st = atomic_load(&a->st);
 		if (!st) continue;
-		fprintf(f, "app %u %s %s played %llu underruns %llu queued_ms %u gain_db %.1f\n", a->id, a->name,
+		fprintf(f, "app %u %s %s played %llu underruns %llu queued_ms %u gain_db %.1f ch %d\n", a->id, a->name,
 		        st == 1 ? (a->playing ? "chal_raha" : "prefill") : "ja_raha", (unsigned long long)a->played,
-		        (unsigned long long)a->underruns, a->queued, (double)a->db);
+		        (unsigned long long)a->underruns, a->queued, (double)a->db, a->ch);
 	}
 	fclose(f);
 	rename(tmp, A.status);
@@ -468,7 +486,7 @@ static void write_status(void)
 static int usage(void)
 {
 	fprintf(stderr, "zl-audiod [--hw-sock P] [--cap-sock P] [--mic NODE|none] [--out-sock P] [--play-sock P] [--status F]\n"
-	                "          [--admit-runtime-us N] [--admit-sock P] [--app-prefill N] [--gain-db G] [--limit 0..1] [--prefill N] [--max-fill N] [--cpu C] [--fifo PRIO] [--no-mlock]\n");
+	                "          [--channels 1|2] [--admit-runtime-us N] [--admit-sock P] [--app-prefill N] [--gain-db G] [--limit 0..1] [--prefill N] [--max-fill N] [--cpu C] [--fifo PRIO] [--no-mlock]\n");
 	return 2;
 }
 
@@ -477,7 +495,7 @@ int zl_audiod_main(int argc, char **argv)
 	memset(&A, 0, sizeof A);
 	A.hw_sock = ZL_HW_SOCK; A.cap_sock = ZL_CAP_APP_SOCK; A.mic = "/hw/mic/0";
 	A.out_sock = "/run/zl/audio.sock"; A.status = "/run/zl/audio"; A.play_sock = "/run/zl/audio-play.sock";
-	A.app_prefill = 2; A.admit_fd = -1; A.rt_cpu = -1; A.mic_admit_fd = -1;
+	A.app_prefill = 2; A.ch = 1; A.admit_fd = -1; A.rt_cpu = -1; A.mic_admit_fd = -1;
 	for (int i = 0; i < MAX_APPS; i++) A.app[i].fd = -1;
 	A.gain = 1.0; A.limit = 0.9; A.prefill = 2; A.max_fill = 0; A.cpu = -1;
 	for (int i = 1; i < argc; i++) {
@@ -493,6 +511,7 @@ int zl_audiod_main(int argc, char **argv)
 		else if (!strcmp(k, "--admit-runtime-us")) A.admit_rt = (uint32_t)atoi(v);
 		else if (!strcmp(k, "--admit-sock")) A.admit_sock = v;
 		else if (!strcmp(k, "--app-prefill")) A.app_prefill = (uint32_t)atoi(v);
+		else if (!strcmp(k, "--channels")) A.ch = atoi(v);
 		else if (!strcmp(k, "--status")) A.status = v;
 		else if (!strcmp(k, "--gain-db")) A.gain = pow(10.0, atof(v) / 20.0);
 		else if (!strcmp(k, "--limit")) A.limit = atof(v);
@@ -505,15 +524,16 @@ int zl_audiod_main(int argc, char **argv)
 	if (!A.max_fill) A.max_fill = A.prefill + 4;          /* itne se zyada bhara = latency badh rahi, purane chhodo */
 	if (A.prefill < 1 || A.prefill >= FIFO_N || A.max_fill < A.prefill || A.max_fill >= FIFO_N || A.limit <= 0 || A.limit > 1) return usage();
 	A.no_mic = !strcmp(A.mic, "none");
-	if (A.app_prefill < 1 || A.app_prefill > 64) return usage();
+	if (A.app_prefill < 1 || A.app_prefill > 64 || (A.ch != 1 && A.ch != 2)) return usage();
 	signal(SIGPIPE, SIG_IGN);
 	struct sigaction sa = { .sa_handler = on_sig };
 	sigaction(SIGTERM, &sa, NULL); sigaction(SIGINT, &sa, NULL);
 	if (!A.no_mlock && mlockall(MCL_CURRENT | MCL_FUTURE)) fprintf(stderr, "zl-audiod: mlockall: %s\n", strerror(errno));
 
-	struct zl_ring_params p = { .name = "/audio/out", .slot_payload = sizeof(struct zl_hw_pcm), .slot_count = 256,
-	                            .sample_format = ZL_FMT_PCM_S16_48K_1MS, .flags = A.no_mlock ? ZL_RING_NO_MLOCK : 0,
-	                            .schema_hash = zl_hw_schema_hash(ZL_FMT_PCM_S16_48K_1MS, "pcm"), .period_ns = PERIOD_NS };
+	int ofmt = A.ch == 2 ? ZL_FMT_PCM_S16_48K_1MS_STEREO : ZL_FMT_PCM_S16_48K_1MS;
+	struct zl_ring_params p = { .name = "/audio/out", .slot_payload = (uint32_t)(A.ch * sizeof(struct zl_hw_pcm)), .slot_count = 256,
+	                            .sample_format = (uint32_t)ofmt, .flags = A.no_mlock ? ZL_RING_NO_MLOCK : 0,
+	                            .schema_hash = zl_hw_schema_hash(ofmt, "pcm"), .period_ns = PERIOD_NS };
 	int e = zl_ring_create(&p, &A.out);
 	if (e) { fprintf(stderr, "zl-audiod: ring: %s\n", strerror(-e)); return 1; }
 	struct zl_ring_server_opts so = { .path = A.out_sock, .name = "zl-audiod" };

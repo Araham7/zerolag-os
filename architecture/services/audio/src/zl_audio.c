@@ -13,18 +13,28 @@
 #include <time.h>
 #include <unistd.h>
 
-struct zl_audio_play { struct zl_ring *ring; int fd; uint32_t seq; };
+struct zl_audio_play { struct zl_ring *ring; int fd; uint32_t seq; int ch; };
 
 int zl_audio_play_open(const char *sock, const char *name, uint32_t slots, struct zl_audio_play **out, char *why, int why_cap)
 {
+	return zl_audio_play_open_ch(sock, name, slots, 1, out, why, why_cap);
+}
+
+int zl_audio_play_channels(const struct zl_audio_play *p) { return p->ch; }
+
+int zl_audio_play_open_ch(const char *sock, const char *name, uint32_t slots, int channels, struct zl_audio_play **out,
+                          char *why, int why_cap)
+{
 	if (why && why_cap) why[0] = 0;
 	if (!slots) slots = 64;
-	if (slots < 4 || slots > 1024 || (slots & (slots - 1))) return -EINVAL;
+	if (slots < 4 || slots > 1024 || (slots & (slots - 1)) || (channels != 1 && channels != 2)) return -EINVAL;
 	struct zl_audio_play *p = calloc(1, sizeof *p);
 	if (!p) return -ENOMEM;
-	struct zl_ring_params rp = { .name = name ? name : "app", .slot_payload = sizeof(struct zl_hw_pcm), .slot_count = slots,
-	                             .policy = ZL_POLICY_DROP_NEWEST, .sample_format = ZL_FMT_PCM_S16_48K_1MS, .flags = ZL_RING_NO_MLOCK,
-	                             .schema_hash = zl_hw_schema_hash(ZL_FMT_PCM_S16_48K_1MS, "pcm"), .period_ns = 1000000 };
+	p->ch = channels;
+	int fmt = channels == 2 ? ZL_FMT_PCM_S16_48K_1MS_STEREO : ZL_FMT_PCM_S16_48K_1MS;
+	struct zl_ring_params rp = { .name = name ? name : "app", .slot_payload = (uint32_t)(channels * sizeof(struct zl_hw_pcm)),
+	                             .slot_count = slots, .policy = ZL_POLICY_DROP_NEWEST, .sample_format = (uint32_t)fmt,
+	                             .flags = ZL_RING_NO_MLOCK, .schema_hash = zl_hw_schema_hash(fmt, "pcm"), .period_ns = 1000000 };
 	int e = zl_ring_create(&rp, &p->ring);
 	if (e) { free(p); return e; }
 	int pfd; uint32_t idx;
@@ -74,11 +84,11 @@ uint32_t zl_audio_play_queued(const struct zl_audio_play *p)
 	return q;
 }
 
-int zl_audio_play_write(struct zl_audio_play *p, const int16_t frames[ZL_AUDIO_FRAMES], int wait_ms)
+int zl_audio_play_write(struct zl_audio_play *p, const int16_t *frames, int wait_ms)
 {
 	for (int w = 0; ; w++) {
 		if (zl__room(p->ring, p->ring->head_local)) {
-			zl_ring_push(p->ring, frames, sizeof(struct zl_hw_pcm), zl_now_ns(), p->seq++, 0);
+			zl_ring_push(p->ring, frames, (uint16_t)(p->ch * sizeof(struct zl_hw_pcm)), zl_now_ns(), p->seq++, 0);
 			return 0;
 		}
 		struct pollfd pf = { p->fd, POLLIN, 0 };           /* zl-audiod gaya? (socket band) */

@@ -30,7 +30,7 @@ static const char *ADM = "/tmp/zl-at-admit.sock", *ADMST = "/tmp/zl-at-admit.sta
 static const char *OUT = "/tmp/zl-at-audio.sock", *ST = "/tmp/zl-at-audio.status", *PLAY = "/tmp/zl-at-play.sock";
 static int fails;
 static pid_t capd, hwd, aud;
-static char cpu_arg[8] = "-1", fifo_arg[8] = "0", prefill_arg[8] = "2";
+static char cpu_arg[8] = "-1", fifo_arg[8] = "0", prefill_arg[8] = "2", chan_arg[4] = "1";
 static int mic_cpu = -1, emu;   /* emu: QEMU TCG, latency/xrun sirf naapo, jaancho mat */
 
 #define CHECK(c, ...) do { if (!(c)) { printf("    FAIL: " __VA_ARGS__); printf("  (line %d)\n", __LINE__); return 1; } } while (0)
@@ -56,8 +56,8 @@ static pid_t start_aud_mic(const char *gain, const char *cap_sock, const char *m
 	if (!p) {
 		char *av[] = { "zl-audiod", "--hw-sock", (char *)HW, "--cap-sock", (char *)cap_sock, "--out-sock", (char *)OUT, "--status", (char *)ST,
 		               "--gain-db", (char *)gain, "--cpu", cpu_arg, "--fifo", fifo_arg, "--prefill", prefill_arg, "--play-sock", (char *)PLAY,
-		               "--mic", (char *)mic, "--admit-runtime-us", (char *)admit_rt, "--admit-sock", (char *)ADM, "--no-mlock", NULL };
-		_exit(zl_audiod_main(26, av));
+		               "--mic", (char *)mic, "--admit-runtime-us", (char *)admit_rt, "--admit-sock", (char *)ADM, "--channels", chan_arg, "--no-mlock", NULL };
+		_exit(zl_audiod_main(28, av));
 	}
 	for (int i = 0; i < 300 && access(ST, F_OK); i++) msleep(10);
 	return p;
@@ -70,12 +70,16 @@ static int capture(int ms, struct cap *c);
 static pid_t start_aud(const char *gain, const char *cap_sock) { return start_aud_mic(gain, cap_sock, "/hw/mic/0"); }
 
 /* ---- app (libzl-audio) jo ek tone bajata hai, apne thread mein ---- */
-struct player { pthread_t t; struct zl_audio_play *p; double hz, amp; _Atomic int stop; int err; long blocks; };
+struct player { pthread_t t; struct zl_audio_play *p; double hz, amp, ampr; int ch; _Atomic int stop; int err; long blocks; };
 static void *player_run(void *arg)
 {
-	struct player *pl = arg; int16_t b[ZL_AUDIO_FRAMES]; double ph = 0, d = 2 * M_PI * pl->hz / 48000.0;
+	struct player *pl = arg; int16_t b[2 * ZL_AUDIO_FRAMES]; double ph = 0, d = 2 * M_PI * pl->hz / 48000.0;
 	while (!pl->stop) {
-		for (int k = 0; k < ZL_AUDIO_FRAMES; k++) { b[k] = (int16_t)lrint(pl->amp * sin(ph)); ph += d; }
+		for (int k = 0; k < ZL_AUDIO_FRAMES; k++) {
+			double s = sin(ph); ph += d;
+			if (pl->ch == 1) b[k] = (int16_t)lrint(pl->amp * s);
+			else { b[2 * k] = (int16_t)lrint(pl->amp * s); b[2 * k + 1] = (int16_t)lrint(pl->ampr * s); }
+		}
 		ph = fmod(ph, 2 * M_PI);
 		int e = zl_audio_play_write(pl->p, b, 200);
 		if (e == -EAGAIN) continue;
@@ -84,13 +88,18 @@ static void *player_run(void *arg)
 	}
 	return NULL;
 }
-static int player_start(struct player *pl, const char *name, double hz, double amp, uint32_t slots)
+/* stereo: amp = L, ampr = R */
+static int player_start_ch(struct player *pl, const char *name, double hz, double amp, double ampr, int ch, uint32_t slots)
 {
-	memset(pl, 0, sizeof *pl); pl->hz = hz; pl->amp = amp;
-	char why[160]; int e = zl_audio_play_open(PLAY, name, slots, &pl->p, why, sizeof why);
+	memset(pl, 0, sizeof *pl); pl->hz = hz; pl->amp = amp; pl->ampr = ampr; pl->ch = ch;
+	char why[160]; int e = zl_audio_play_open_ch(PLAY, name, slots, ch, &pl->p, why, sizeof why);
 	if (e) { printf("    play open: %s %s\n", strerror(-e), why); return e; }
 	pthread_create(&pl->t, NULL, player_run, pl);
 	return 0;
+}
+static int player_start(struct player *pl, const char *name, double hz, double amp, uint32_t slots)
+{
+	return player_start_ch(pl, name, hz, amp, amp, 1, slots);
 }
 static void player_stop(struct player *pl) { if (!pl->p) return; pl->stop = 1; pthread_join(pl->t, NULL); zl_audio_play_close(pl->p); pl->p = NULL; }
 /* "app ID NAME STATE played P underruns U queued_ms Q" se pehli app ke underruns */
@@ -307,6 +316,73 @@ static int t_admit_none(void)
 	return 0;
 }
 
+/* stereo monitor padho: har channel ka peak, kitne frames mein L != R */
+struct cap2 { int real, silence, peak_l, peak_r; long diff; };
+static int capture2(int ms, struct cap2 *c)
+{
+	memset(c, 0, sizeof *c);
+	struct zl_ring_client *cl; struct zl_ring_reader *rd; struct zl_stream_info in; char why[160];
+	if (zl_ring_client_connect(OUT, "zl-audio-test", 1000, &cl)) return -1;
+	struct zl_open_opts o = { 0 }; o.cap_token_fd = -1;
+	int e = zl_ring_client_open(cl, "/audio/out", &o, &rd, &in, why, sizeof why);
+	if (e) { zl_ring_client_destroy(cl); return e; }
+	if (in.sample_format != ZL_FMT_PCM_S16_48K_1MS_STEREO) { e = -EPROTO; goto out; }
+	uint64_t end = zl_now_ns() + (uint64_t)ms * 1000000ull;
+	while (zl_now_ns() < end) {
+		struct zl_sample_hdr h; struct zl_hw_pcm2 p;
+		int l = zl_ring_pop(rd, &h, &p, sizeof p);
+		if (l == -EAGAIN) { zl_ring_wait(rd, zl_now_ns() + 50000000ull); continue; }
+		if (l != (int)sizeof p) { e = -EPROTO; break; }
+		if (h.flags & F_SILENCE) { c->silence++; continue; }
+		c->real++;
+		for (int k = 0; k < ZL_HW_PCM_FRAMES; k++) {
+			int a = p.s[2 * k], b = p.s[2 * k + 1];
+			if (abs(a) > c->peak_l) c->peak_l = abs(a);
+			if (abs(b) > c->peak_r) c->peak_r = abs(b);
+			if (a != b) c->diff++;
+		}
+	}
+out:
+	zl_ring_client_close_stream(cl, in.stream_id, rd);
+	zl_ring_client_destroy(cl);
+	return e;
+}
+
+static int t_stereo(void)
+{
+	stop(&aud, SIGTERM);
+	snprintf(chan_arg, sizeof chan_arg, "2");
+	aud = start_aud_mic("0", APP, "none");
+	long long ch = stv("channels");
+	/* 1) stereo app, sirf baayan: daayan chup rehna chahiye */
+	struct player pl; CHECK(player_start_ch(&pl, "left", 440, 16384, 0, 2, 8) == 0, "stereo app nahi judi\n");
+	msleep(300); wait_apps(1, 2000); msleep(600);   /* halat file 500 ms pe */
+	char al[200] = ""; stline("app", al, sizeof al);
+	struct cap2 a; int e = capture2(1000, &a);
+	player_stop(&pl); wait_apps(0, 3000);
+	/* 2) mono app stereo speaker pe: dono taraf barabar */
+	CHECK(player_start(&pl, "mono", 440, 8000, 8) == 0, "mono app nahi judi\n");
+	msleep(300);
+	struct cap2 m; int e2 = capture2(1000, &m);
+	player_stop(&pl); wait_apps(0, 3000);
+	stop(&aud, SIGTERM);
+	/* 3) mic (mono) stereo pe: dono taraf barabar */
+	aud = start_aud("-6", APP); msleep(500);
+	struct cap2 mi; int e3 = capture2(1000, &mi);
+	stop(&aud, SIGTERM);
+	snprintf(chan_arg, sizeof chan_arg, "1");
+	aud = start_aud("-6", APP);
+	printf("    channels %lld; app \"%s\"\n    stereo app sirf L: %d blocks, peak L %d R %d\n"
+	       "    mono app: %d blocks, peak L %d R %d, L != R %ld frames\n    mic: %d blocks, peak L %d R %d, L != R %ld frames\n",
+	       ch, al, a.real, a.peak_l, a.peak_r, m.real, m.peak_l, m.peak_r, m.diff, mi.real, mi.peak_l, mi.peak_r, mi.diff);
+	CHECK(ch == 2 && strstr(al, " ch 2") && !e && !e2 && !e3, "stereo out/app nahi\n");
+	int lim = emu ? 500 : 900;
+	CHECK(a.real > lim && a.peak_l >= 16380 && a.peak_l <= 16390 && a.peak_r == 0, "stereo app ka L/R galat\n");
+	CHECK(m.real > lim && m.peak_l >= 7995 && m.peak_l <= 8005 && m.diff == 0, "mono app dono taraf barabar nahi\n");
+	CHECK(mi.real > lim && mi.peak_l > 1000 && mi.diff == 0, "mic dono taraf barabar nahi\n");
+	return 0;
+}
+
 static int stop(pid_t *p, int sig)
 {
 	if (!*p) return -1;
@@ -499,7 +575,8 @@ int main(int argc, char **argv)
 	result("14 contract: zl-admitd se GRANT, speaker thread grant ke CPU pe; band = contract khatam", t_admit_grant());
 	result("15 zl-admitd DENY: --cpu/--fifo pe chalta hai", t_admit_deny());
 	result("16 zl-admitd nahi: --cpu/--fifo pe chalta hai", t_admit_none());
-	result("17 SIGTERM pe saaf band", t_term());
+	result("17 stereo: L/R alag, mono app aur mic dono taraf barabar", t_stereo());
+	result("18 SIGTERM pe saaf band", t_term());
 	stop(&aud, SIGKILL); stop(&hwd, SIGTERM); stop(&capd, SIGTERM);
 	unlink(MAP); unlink(CONF); unlink(ADMST); unlink(ST); unlink("/tmp/zl-at.caps");
 	printf("%s: %d fail\n", fails ? "FAIL" : "PASS", fails);

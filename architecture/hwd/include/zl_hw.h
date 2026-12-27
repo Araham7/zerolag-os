@@ -21,12 +21,14 @@ enum zl_hw_format {
 	ZL_FMT_PCM_S16_48K_1MS = 3,      /* mic/speaker: 48 kHz mono, har sample = 1 ms ka block (48 frames) */
 	ZL_FMT_GPS = 4,
 	ZL_FMT_ORIENT = 5,               /* zl-sensord: quaternion + roll/pitch/yaw (rad) */
+	ZL_FMT_PCM_S16_48K_1MS_STEREO = 6, /* 48 kHz stereo, 1 ms block, interleaved L R (48 frames = 96 samples) */
 };
 
 struct zl_hw_vec3 { float x, y, z; };
 struct zl_hw_f32 { float v; };
 #define ZL_HW_PCM_FRAMES 48
 struct zl_hw_pcm { int16_t s[ZL_HW_PCM_FRAMES]; };
+struct zl_hw_pcm2 { int16_t s[2 * ZL_HW_PCM_FRAMES]; };   /* L0 R0 L1 R1 ... */
 struct zl_hw_gps { double lat, lon, alt; uint32_t fix, sats; };
 struct zl_hw_orient { float qw, qx, qy, qz; float roll, pitch, yaw; uint32_t flags; };   /* flags: ZL_ORIENT_* */
 #define ZL_ORIENT_SETTLING 1u     /* filter abhi shuru hua / reset hua */

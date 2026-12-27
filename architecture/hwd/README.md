@@ -23,7 +23,7 @@ flowchart LR
 
 | File | Kya hai |
 | --- | --- |
-| [`include/zl_hw.h`](include/zl_hw.h) | sample formats (`vec3_f32`, `f32`, `pcm_s16_48k`, `gps`, `orient`), schema hash, `hwmap.toml` node struct |
+| [`include/zl_hw.h`](include/zl_hw.h) | sample formats (`vec3_f32`, `f32`, `pcm_s16_48k`, `pcm_s16_48k_stereo`, `gps`, `orient`), schema hash, `hwmap.toml` node struct |
 | [`src/zl_hw.c`](src/zl_hw.c) | formats, SHA-256 schema hash, sample ko text mein |
 | [`src/hwmap.c`](src/hwmap.c) | `hwmap.toml` parser (galat node log ke saath chhoda jaata hai, baaki chalte hain) |
 | [`src/zl_hwd.c`](src/zl_hwd.c) | daemon: nodes, sim backend, decimation, zl-capd se verify, halat file |

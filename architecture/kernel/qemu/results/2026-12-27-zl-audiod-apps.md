@@ -11,7 +11,7 @@ flowchart LR
 ```
 
 ```sh
-cd architecture/services/audio && make test          # PC: 13 tests
+cd architecture/services/audio && make test          # PC: 18 tests
 ZL_TEST=ring ZL_ISOL=2-3 EXTRA="zl.dur=2 zl.ringn=100000" ./run-qemu.sh   # QEMU [1g/3] + [1l/3]
 ```
 
@@ -42,3 +42,18 @@ Poore stack ([1l/3], producers RT CPUs pe) mein ek app (`zl-play`, normal priori
 - Speaker thread naya gain ek block (1 ms, 48 frames) mein dheere laata hai, isliye volume badalne pe click nahi. Gain mix se pehle lagta hai, limiter poore mix pe.
 - Test 8 (PC + ASan + QEMU): 16384 ke tone pe -6 dB = peak 8211, -20 dB = 1638, mute = 0, doosre connection se id pe 0 dB = 16384, anjaan id = `ENOENT`. Halat file ki app line mein `gain_db`.
 - Ek QEMU run mein 4 purane timing tests fail hue (zl-hw ka 100 Hz rate, app kill ka halat file padhna, 1.5 s mein 796 blocks), kyunki us waqt emulator dheema chala; agle run mein sab pass. App kill test ab halat file (500 ms pe likhi) ka intezaar karta hai. PC pe 8 mein se 1 run mein test 7 (bina RT priority) ek underrun se fail hua.
+
+## Stereo (2026-12-27)
+
+Naya sample format `pcm_s16_48k_stereo` (id 6, L R interleaved, 1 ms = 96 samples). zl-audiod andar hamesha stereo mix karta hai: stereo app ke L aur R alag, mono app aur mic dono taraf. `--channels 2` pe monitor/speaker stereo, default `--channels 1` pe (L + R) / 2.
+
+Test 17 (PC + QEMU arm64, dono prefill 2 aur 4 pe pass):
+
+| Jaanch | PC | QEMU arm64 TCG |
+|---|---|---|
+| stereo app sirf baayan (16384, 0) | peak L 16384, R 0 | peak L 16384, R 0 |
+| mono app (8000) stereo speaker pe | L 8000 = R 8000, L != R 0 frames | wahi |
+| mic (mono, -6 dB) stereo speaker pe | L 4106 = R 4106, L != R 0 frames | wahi |
+
+Purani mono apps aur mono speaker waise hi chalti hain (tests 1-16 badle nahi, 18/18 pass). QEMU ring mode ka poora run: 0 FAIL, kernel WARN 0. PC pe 9 runs mein 2 baar purane timing tests (3, 7, 9: bina RT priority) ek-ek baar fail hue, stereo test hamesha pass.
+
