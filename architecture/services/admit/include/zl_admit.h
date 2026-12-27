@@ -59,5 +59,20 @@ int  zl_admit_list(int fd, char *buf, size_t cap);
 /* jawab ki line padho (tests/CLI ke liye) */
 void zl_admit_parse_reply(const char *line, struct zl_admit_reply *out);
 
+/* Daemons ke liye: is (bulane wale) thread ko RT banao, pehle zl-admitd se contract maang ke.
+ *   contract mila + kernel pe laga (zl-admitd --apply)  -> thread SCHED_DEADLINE pe, grant ke RT CPU pe
+ *   contract mila, sirf hisaab                           -> grant ke CPU pe pin + SCHED_FIFO fifo
+ *   DENY ya zl-admitd nahi (ya runtime_us 0)              -> o->cpu pe pin + SCHED_FIFO fifo (pehle jaisa)
+ * desc mein ek line ki halat (status file ke liye). Return: contract ka fd (khula rakho; band = contract
+ * khatam) ya -1. *cpu_out = thread ka CPU (-1 = koi pin nahi). */
+struct zl_admit_rt {
+	const char *sock;                /* NULL = ZL_ADMIT_SOCK */
+	const char *name;
+	int      cls;
+	uint32_t runtime_us, period_us;  /* runtime 0 = contract mat maango */
+	int      cpu, fifo;              /* fallback */
+};
+int  zl_admit_rt_thread(const struct zl_admit_rt *o, char *desc, size_t cap, int *cpu_out);
+
 int  zl_admitd_main(int argc, char **argv);
 #endif

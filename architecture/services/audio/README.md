@@ -41,14 +41,14 @@ zl_audio_play_close(p);
 
 ```sh
 make                 # build/zl-audiod, build/zl-play, build/libzl-audio.a, build/zl-audio-test
-make test            # 13 tests: zl-capd + zl-hwd (sim mic) + zl-audiod alag processes, apps test se
+make test            # 16 tests: zl-capd + zl-hwd (sim mic) + zl-audiod alag processes, apps test se
 make asan
 ./build/zl-audiod --gain-db -6 --prefill 2 --cpu 3 --fifo 80
 ./build/zl-play tone 440 2000 -12
 cat /run/zl/audio    # halat
 ```
 
-Options: `--hw-sock`, `--cap-sock`, `--mic NODE|none` (default `/hw/mic/0`; `none` = sirf apps), `--out-sock` (default `/run/zl/audio.sock`), `--play-sock` (default `/run/zl/audio-play.sock`), `--app-prefill N` (default 2), `--status` (default `/run/zl/audio`), `--gain-db`, `--limit 0..1` (default 0.9), `--prefill N` (default 2), `--max-fill N` (default prefill + 4), `--cpu`, `--fifo`, `--no-mlock`. zl-init manifest: [`../../kernel/qemu/test-services/10-audio.toml`](../../kernel/qemu/test-services/10-audio.toml) jaisa (`zl_service_ready`, watchdog).
+Options: `--hw-sock`, `--cap-sock`, `--mic NODE|none` (default `/hw/mic/0`; `none` = sirf apps), `--out-sock` (default `/run/zl/audio.sock`), `--play-sock` (default `/run/zl/audio-play.sock`), `--app-prefill N` (default 2), `--admit-runtime-us N` (speaker thread ka contract zl-admitd se, period 1 ms; 0 = mat maango; [result](../../kernel/qemu/results/2026-12-27-daemons-admit.md)), `--admit-sock`, `--status` (default `/run/zl/audio`), `--gain-db`, `--limit 0..1` (default 0.9), `--prefill N` (default 2), `--max-fill N` (default prefill + 4), `--cpu`, `--fifo`, `--no-mlock`. zl-init manifest: [`../../kernel/qemu/test-services/10-audio.toml`](../../kernel/qemu/test-services/10-audio.toml) jaisa (`zl_service_ready`, watchdog).
 
 **Halat file (`/run/zl/audio`):**
 
@@ -78,7 +78,10 @@ app 3 music chal_raha played 724 underruns 0 queued_ms 8      # har app ki ek li
 10. app wala process `kill -9`: zl-audiod zinda, slot saaf, nayi app jud jaati hai
 11. 8 apps tak; nauvi ko `ERR why=full`
 12. galat format ka ring aur bina fds ka PLAY: `ERR why=bad`, crash nahi
-13. `SIGTERM`: saaf band, dono sockets hate
+13. zl-admitd se GRANT: speaker thread grant ke CPU pe, LIST mein contract, zl-audiod band = contract khatam
+14. zl-admitd DENY: wajah `rt` line mein, `--cpu/--fifo` pe chalta raha
+15. zl-admitd nahi: `--cpu/--fifo` pe chalta raha
+16. `SIGTERM`: saaf band, dono sockets hate
 
 `emu` (QEMU TCG): latency, xrun aur drop sirf naape jaate hain, jaanche nahi, kyunki emulator mein thread 5-9 ms tak der se jaagta hai. Natije: [`../../kernel/qemu/results/2026-12-27-zl-audiod.md`](../../kernel/qemu/results/2026-12-27-zl-audiod.md).
 

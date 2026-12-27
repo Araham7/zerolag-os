@@ -1,6 +1,6 @@
 # services/admit/: zl-admitd
 
-Layer 8: app kaam shuru karne se pehle contract maangta hai ("har 10 ms mein 2 ms CPU, aur `/hw/gyro` 1000 Hz pe"). zl-admitd hisaab lagata hai aur **GRANT** ya **DENY + wajah + counter-offer** deta hai. Haan bola to kernel pe bhi lagata hai (`--apply`): app ka process RT CPU ke cgroup `zl.rtN` mein, aur thread pe `SCHED_DEADLINE`. **Abhi kya bana hai (2026-12-27):** CPU, hardware aur thermal check, counter-offer, kernel pe lagana, `zl-admit` CLI. Renegotiation (overload pe soft contracts kam karna) aage.
+Layer 8: app kaam shuru karne se pehle contract maangta hai ("har 10 ms mein 2 ms CPU, aur `/hw/gyro` 1000 Hz pe"). zl-admitd hisaab lagata hai aur **GRANT** ya **DENY + wajah + counter-offer** deta hai. Haan bola to kernel pe bhi lagata hai (`--apply`): app ka process RT CPU ke cgroup `zl.rtN` mein, aur thread pe `SCHED_DEADLINE`. **Abhi kya bana hai (2026-12-27):** CPU, hardware aur thermal check, counter-offer, kernel pe lagana, `zl-admit` CLI. zl-audiod aur zl-sensord bhi apna RT thread isi se bante hain (`zl_admit_rt_thread`, neeche). Renegotiation (overload pe soft contracts kam karna) aage.
 
 ```mermaid
 flowchart TB
@@ -30,6 +30,15 @@ flowchart TB
 - **Kernel aakhri faisla:** zl-admitd ke bahar ke DL tasks (jaise zl-init ke budget wale services) bhi kernel mein hain. Kernel `EBUSY` de to `DENY why=kernel`. Aage zl-init aur zl-admitd ek hi hisaab share karenge.
 
 **Kernel pe lagana do kadam mein kyun:** kernel `SCHED_DEADLINE` dete waqt thread ke *abhi ke* CPU ka root domain dekhta hai. Cgroup badalne se thread ki affinity badal jaati hai, par soya hua thread agle wake tak purane (housekeeping) CPU pe rehta hai, tab `EPERM`. Isliye zl-admitd pehle `MOVED` bhejta hai, library (`zl_admit_request`) thread ke naye CPU pe aane tak rukti hai, phir `APPLY`.
+
+## Daemons ke liye: `zl_admit_rt_thread`
+
+```c
+struct zl_admit_rt ro = { .name = "zl-audiod.speaker", .cls = ZL_CLASS_HARD, .runtime_us = 300, .period_us = 1000, .cpu = 3, .fifo = 80 };
+int fd = zl_admit_rt_thread(&ro, desc, sizeof desc, &cpu);   /* RT thread ke andar bulao; fd khula rakho */
+```
+
+GRANT + `--apply` = thread `SCHED_DEADLINE` pe; GRANT sirf hisaab = grant ke CPU pe pin + FIFO; DENY ya zl-admitd nahi = `cpu` + `fifo`. `desc` mein ek line ki halat (daemons ise halat file ki `rt` line mein likhte hain). Daemon option: `--admit-runtime-us N` (0 = mat maango), `--admit-sock P`. QEMU: [result](../../kernel/qemu/results/2026-12-27-daemons-admit.md).
 
 ## Protocol (`/run/zl/admit.sock`, SOCK_SEQPACKET, ek line)
 

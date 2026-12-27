@@ -22,6 +22,7 @@
 #include "zl_ring_ctl.h"
 #include "zl_log.h"
 #include "zl_trace.h"
+#include "zl_admit.h"
 #include "../../../init/zl-init/zl_service.h"
 #include <errno.h>
 #include <math.h>
@@ -62,6 +63,11 @@ static struct {
 	/* config */
 	const char *hw_sock, *cap_sock, *mic, *out_sock, *status, *play_sock;
 	int no_mic;                      /* --mic none: sirf apps */
+	const char *admit_sock;
+	uint32_t admit_rt;               /* >0: speaker thread ka contract zl-admitd se (runtime_us / 1000 us) */
+	int admit_fd, rt_cpu;
+	_Atomic int rt_ready;
+	char rt_desc[256];
 	uint32_t app_prefill;
 	double gain, limit;              /* linear */
 	uint32_t prefill, max_fill;
@@ -113,7 +119,8 @@ static void *mic_thread(void *arg)
 	pthread_setname_np(pthread_self(), "audio-mic");
 	zl_log_thread_init("audio-mic", 64);
 	/* mic thread bhi RT: speaker ke CPU pe, ek priority neeche (speaker ki ghadi pehle) */
-	if (A.cpu >= 0) { cpu_set_t cs; CPU_ZERO(&cs); CPU_SET(A.cpu, &cs); pthread_setaffinity_np(pthread_self(), sizeof cs, &cs); }
+	while (!atomic_load(&A.rt_ready) && !g_stop) msleep(5);    /* speaker thread ka CPU tay ho jaaye */
+	if (A.rt_cpu >= 0) { cpu_set_t cs; CPU_ZERO(&cs); CPU_SET(A.rt_cpu, &cs); pthread_setaffinity_np(pthread_self(), sizeof cs, &cs); }
 	if (A.fifo > 1) { struct sched_param sp = { .sched_priority = A.fifo - 1 }; pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp); }
 	uint32_t back = 50;
 	while (!g_stop) {
@@ -228,11 +235,12 @@ static void *spk_thread(void *arg)
 	pthread_setname_np(pthread_self(), "audio-spk");
 	zl_log_thread_init("audio-spk", 256);       /* RT loop se pehle: ring yahin banta hai */
 	zl_trace_thread_init("audio-spk", 4096);    /* ZL_TRACE_DIR ho tabhi */
-	if (A.cpu >= 0) { cpu_set_t cs; CPU_ZERO(&cs); CPU_SET(A.cpu, &cs); pthread_setaffinity_np(pthread_self(), sizeof cs, &cs); }
-	if (A.fifo > 0) {
-		struct sched_param sp = { .sched_priority = A.fifo };
-		if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp)) fprintf(stderr, "zl-audiod: SCHED_FIFO %d nahi mila\n", A.fifo);
-	}
+	/* RT: pehle zl-admitd se contract (SCHED_DEADLINE), warna --cpu/--fifo */
+	struct zl_admit_rt ro = { .sock = A.admit_sock, .name = "zl-audiod.speaker", .cls = ZL_CLASS_HARD,
+	                          .runtime_us = A.admit_rt, .period_us = 1000, .cpu = A.cpu, .fifo = A.fifo };
+	A.admit_fd = zl_admit_rt_thread(&ro, A.rt_desc, sizeof A.rt_desc, &A.rt_cpu);
+	ZL_LOG(A.admit_rt && A.admit_fd < 0 ? ZL_W : ZL_I, "speaker thread: %s", A.rt_desc);
+	atomic_store(&A.rt_ready, 1);
 	struct timespec next; clock_gettime(CLOCK_MONOTONIC, &next);
 	uint32_t oseq = 0;
 	struct zl_hw_pcm silence; memset(&silence, 0, sizeof silence);
@@ -396,6 +404,7 @@ static void write_status(void)
 	fprintf(f, "state %s\nmic %s%s%s\nmic_blocks %llu\nmic_opens %llu\nmic_reconnects %llu\n",
 	        A.state || A.no_mic ? "chal_raha" : "prefill", A.no_mic ? "band" : ms[A.mic_state & 3], on ? "" : " ", on ? "" : A.mic_why, (unsigned long long)A.mic_blocks,
 	        (unsigned long long)A.mic_opens, (unsigned long long)A.mic_reconnects);
+	fprintf(f, "rt %s\n", A.rt_desc);
 	fprintf(f, "periods %llu\nplayed %llu\nsilence %llu\nxruns %llu\ndropped %llu\nlimited %llu\nlate_ticks %llu\nfifo %u\nprefill %u\n",
 	        (unsigned long long)A.periods, (unsigned long long)A.played, (unsigned long long)A.silence, (unsigned long long)A.xruns,
 	        (unsigned long long)A.dropped, (unsigned long long)A.limited, (unsigned long long)A.late_ticks, qdepth(), A.prefill);
@@ -422,7 +431,7 @@ static void write_status(void)
 static int usage(void)
 {
 	fprintf(stderr, "zl-audiod [--hw-sock P] [--cap-sock P] [--mic NODE|none] [--out-sock P] [--play-sock P] [--status F]\n"
-	                "          [--app-prefill N] [--gain-db G] [--limit 0..1] [--prefill N] [--max-fill N] [--cpu C] [--fifo PRIO] [--no-mlock]\n");
+	                "          [--admit-runtime-us N] [--admit-sock P] [--app-prefill N] [--gain-db G] [--limit 0..1] [--prefill N] [--max-fill N] [--cpu C] [--fifo PRIO] [--no-mlock]\n");
 	return 2;
 }
 
@@ -431,7 +440,7 @@ int zl_audiod_main(int argc, char **argv)
 	memset(&A, 0, sizeof A);
 	A.hw_sock = ZL_HW_SOCK; A.cap_sock = ZL_CAP_APP_SOCK; A.mic = "/hw/mic/0";
 	A.out_sock = "/run/zl/audio.sock"; A.status = "/run/zl/audio"; A.play_sock = "/run/zl/audio-play.sock";
-	A.app_prefill = 2;
+	A.app_prefill = 2; A.admit_fd = -1; A.rt_cpu = -1;
 	for (int i = 0; i < MAX_APPS; i++) A.app[i].fd = -1;
 	A.gain = 1.0; A.limit = 0.9; A.prefill = 2; A.max_fill = 0; A.cpu = -1;
 	for (int i = 1; i < argc; i++) {
@@ -444,6 +453,8 @@ int zl_audiod_main(int argc, char **argv)
 		else if (!strcmp(k, "--mic")) A.mic = v;
 		else if (!strcmp(k, "--out-sock")) A.out_sock = v;
 		else if (!strcmp(k, "--play-sock")) A.play_sock = v;
+		else if (!strcmp(k, "--admit-runtime-us")) A.admit_rt = (uint32_t)atoi(v);
+		else if (!strcmp(k, "--admit-sock")) A.admit_sock = v;
 		else if (!strcmp(k, "--app-prefill")) A.app_prefill = (uint32_t)atoi(v);
 		else if (!strcmp(k, "--status")) A.status = v;
 		else if (!strcmp(k, "--gain-db")) A.gain = pow(10.0, atof(v) / 20.0);
@@ -485,8 +496,8 @@ int zl_audiod_main(int argc, char **argv)
 	chmod(A.play_sock, 0660);
 
 	pthread_t mt = 0, st, pt;
-	if (!A.no_mic) pthread_create(&mt, NULL, mic_thread, NULL);
 	pthread_create(&st, NULL, spk_thread, NULL);
+	if (!A.no_mic) pthread_create(&mt, NULL, mic_thread, NULL);    /* speaker ka CPU tay hone ka intezaar karta hai */
 	pthread_create(&pt, NULL, play_thread, NULL);
 	fprintf(stderr, "zl-audiod: mic %s, gain %.2f, limit %.2f, prefill %u, monitor %s /audio/out, apps %s\n", A.mic, A.gain, A.limit, A.prefill, A.out_sock, A.play_sock);
 	zl_service_ready();
@@ -502,6 +513,7 @@ int zl_audiod_main(int argc, char **argv)
 	pthread_join(pt, NULL);
 	for (int i = 0; i < MAX_APPS; i++) if (atomic_load(&A.app[i].st)) app_free(&A.app[i]);
 	close(A.play_lfd); unlink(A.play_sock);
+	if (A.admit_fd >= 0) close(A.admit_fd);         /* contract khatam */
 	write_status();
 	zl_ring_server_destroy(A.srv);
 	zl_ring_destroy(A.out);

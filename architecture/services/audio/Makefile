@@ -9,13 +9,13 @@ CAP      = ../cap
 HWD      = ../../hwd
 LOG      = ../../sdk/zl-log
 TRACE    = ../../tools/zl-trace
-CPPFLAGS += -Iinclude -I$(HWD)/include -I$(RING)/include -I$(RING)/proto -I$(CAP)/include -I$(LOG)/include -I$(TRACE)/include
+CPPFLAGS += -I../admit/include -Iinclude -I$(HWD)/include -I$(RING)/include -I$(RING)/proto -I$(CAP)/include -I$(LOG)/include -I$(TRACE)/include
 LDLIBS   += -pthread -lm
 B = build
 RING_SRC = $(RING)/src/zl_ring.c $(RING)/src/zl_ring_server.c $(RING)/src/zl_ring_client.c $(RING)/src/zl_ring_stream.c $(RING)/proto/zl_ring_proto.c
-AUD_SRC  = src/zl_audiod.c $(LOG)/src/zl_log.c $(TRACE)/src/zl_trace.c $(HWD)/src/zl_hw.c $(HWD)/src/hwmap.c $(CAP)/src/zl_cap.c $(RING_SRC)
+AUD_SRC  = src/zl_audiod.c ../admit/src/zl_admit.c $(LOG)/src/zl_log.c $(TRACE)/src/zl_trace.c $(HWD)/src/zl_hw.c $(HWD)/src/hwmap.c $(CAP)/src/zl_cap.c $(RING_SRC)
 LIB_SRC  = src/zl_audio.c $(HWD)/src/zl_hw.c $(RING)/src/zl_ring.c
-TEST_SRC = tests/zl-audio-test.c src/zl_audio.c $(AUD_SRC) $(HWD)/src/zl_hwd.c $(CAP)/src/zl_capd.c
+TEST_SRC = tests/zl-audio-test.c src/zl_audio.c ../admit/src/zl_admitd.c $(AUD_SRC) $(HWD)/src/zl_hwd.c $(CAP)/src/zl_capd.c
 
 all: $(B)/zl-audiod $(B)/zl-play $(B)/libzl-audio.a $(B)/zl-audio-test
 $(B):

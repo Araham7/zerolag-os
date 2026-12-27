@@ -15,6 +15,7 @@
 #include "zl_ring_ctl.h"
 #include "zl_log.h"
 #include "zl_trace.h"
+#include "zl_admit.h"
 #include "../../../init/zl-init/zl_service.h"
 #include <errno.h>
 #include <math.h>
@@ -33,6 +34,10 @@ static struct {
 	uint32_t rate;
 	double beta;
 	int cpu, fifo, no_mlock;
+	const char *admit_sock;
+	uint32_t admit_rt;               /* >0: fusion thread ka contract zl-admitd se */
+	int admit_fd;
+	char rt_desc[256];
 	struct zl_ring *out;
 	struct zl_ring_server *srv;
 	_Atomic uint64_t gyro_n, accel_n, out_n, resets, opens, no_accel;
@@ -107,8 +112,12 @@ static void *fusion_thread(void *arg)
 	pthread_setname_np(pthread_self(), "sensord-fusion");
 	zl_log_thread_init("fusion", 64);
 	zl_trace_thread_init("fusion", 4096);
-	if (S.cpu >= 0) { cpu_set_t cs; CPU_ZERO(&cs); CPU_SET(S.cpu, &cs); pthread_setaffinity_np(pthread_self(), sizeof cs, &cs); }
-	if (S.fifo > 0) { struct sched_param sp = { .sched_priority = S.fifo }; pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp); }
+	/* RT: pehle zl-admitd se contract (SCHED_DEADLINE, gyro ka 1 ms period), warna --cpu/--fifo */
+	struct zl_admit_rt ro = { .sock = S.admit_sock, .name = "zl-sensord.fusion", .cls = ZL_CLASS_FIRM,
+	                          .runtime_us = S.admit_rt, .period_us = 1000, .cpu = S.cpu, .fifo = S.fifo };
+	int rcpu; (void)rcpu;
+	S.admit_fd = zl_admit_rt_thread(&ro, S.rt_desc, sizeof S.rt_desc, &rcpu);
+	ZL_LOG(S.admit_rt && S.admit_fd < 0 ? ZL_W : ZL_I, "fusion thread: %s", S.rt_desc);
 	uint32_t oseq = 0;
 	while (!g_stop) {
 		struct zl_stream *g = open_vec3(S.gyro, 0), *a = g ? open_vec3(S.accel, 0) : NULL;
@@ -171,6 +180,7 @@ static void write_status(void)
 	FILE *f = fopen(tmp, "we"); if (!f) return;
 	static const char *st[] = { "judna", "chalu", "zl-hwd_nahi" };
 	double r, p, y; q_euler(S.q, &r, &p, &y);
+	fprintf(f, "rt %s\n", S.rt_desc);
 	fprintf(f, "state %s\ngyro %llu\naccel %llu\nout %llu\nresets %llu\nopens %llu\nbeta %.3f\nrate %u\norientation_deg %.2f %.2f %.2f\n",
 	        st[S.state % 3], (unsigned long long)S.gyro_n, (unsigned long long)S.accel_n, (unsigned long long)S.out_n,
 	        (unsigned long long)S.resets, (unsigned long long)S.opens, S.beta, S.rate, r * 57.2958, p * 57.2958, y * 57.2958);
@@ -181,7 +191,7 @@ static void write_status(void)
 static int usage(void)
 {
 	fprintf(stderr, "zl-sensord [--hw-sock P] [--out-sock P] [--gyro NODE] [--accel NODE] [--rate HZ] [--beta B]\n"
-	                "           [--status F] [--cpu C] [--fifo PRIO] [--no-mlock]\n");
+	                "           [--status F] [--cpu C] [--fifo PRIO] [--admit-runtime-us N] [--admit-sock P] [--no-mlock]\n");
 	return 2;
 }
 
@@ -189,7 +199,7 @@ int zl_sensord_main(int argc, char **argv)
 {
 	memset(&S, 0, sizeof S);
 	S.hw_sock = ZL_HW_SOCK; S.out_sock = "/run/zl/sensor.sock"; S.gyro = "/hw/gyro"; S.accel = "/hw/accel";
-	S.status = "/run/zl/sensord"; S.rate = 200; S.beta = 0.1; S.cpu = -1; S.q[0] = 1;
+	S.status = "/run/zl/sensord"; S.rate = 200; S.beta = 0.1; S.cpu = -1; S.q[0] = 1; S.admit_fd = -1;
 	for (int i = 1; i < argc; i++) {
 		const char *k = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
 		if (!strcmp(k, "--no-mlock")) { S.no_mlock = 1; continue; }
@@ -204,6 +214,8 @@ int zl_sensord_main(int argc, char **argv)
 		else if (!strcmp(k, "--status")) S.status = v;
 		else if (!strcmp(k, "--cpu")) S.cpu = atoi(v);
 		else if (!strcmp(k, "--fifo")) S.fifo = atoi(v);
+		else if (!strcmp(k, "--admit-runtime-us")) S.admit_rt = (uint32_t)atoi(v);
+		else if (!strcmp(k, "--admit-sock")) S.admit_sock = v;
 		else return usage();
 	}
 	if (!S.rate || S.rate > 10000 || S.beta < 0 || S.beta > 10) return usage();
@@ -233,6 +245,7 @@ int zl_sensord_main(int argc, char **argv)
 		if (zl_now_ns() >= next) { write_status(); next = zl_now_ns() + 500000000ull; }
 	}
 	pthread_join(th, NULL);
+	if (S.admit_fd >= 0) close(S.admit_fd);         /* contract khatam */
 	write_status();
 	zl_ring_server_destroy(S.srv);
 	zl_ring_destroy(S.out);

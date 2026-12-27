@@ -642,7 +642,7 @@ for (;;) {
 }
 ```
 
-**Abhi tak (27 Dec):** step 2 ka bada hissa bana: [zl-admitd](../architecture/services/admit/README.md) har RT CPU ka DL budget rakhta hai (0.95, soft 0.80), sabse khaali CPU chunta hai, IRQ wale CPU pe sirf chhote jobs, hwmap.toml se stream rate aur thermal check karta hai, aur mana pe counter-offer deta hai. `--apply` pe app ka process cgroup `zl.rtN` mein aur thread pe `SCHED_DEADLINE`, do kadam mein (soya thread pehle naye CPU pe aaye, warna kernel `EPERM`). QEMU mein root partitions ke saath 8 apps ko DL mila, aur kernel ka `EBUSY` saaf `DENY why=kernel` bana ([result](../architecture/kernel/qemu/results/2026-12-27-zl-admitd.md)). Baaki: renegotiation, app manifest se contract, zl-init ke saath ek hisaab.
+**Abhi tak (27 Dec):** step 2 ka bada hissa bana: [zl-admitd](../architecture/services/admit/README.md) har RT CPU ka DL budget rakhta hai (0.95, soft 0.80), sabse khaali CPU chunta hai, IRQ wale CPU pe sirf chhote jobs, hwmap.toml se stream rate aur thermal check karta hai, aur mana pe counter-offer deta hai. `--apply` pe app ka process cgroup `zl.rtN` mein aur thread pe `SCHED_DEADLINE`, do kadam mein (soya thread pehle naye CPU pe aaye, warna kernel `EPERM`). QEMU mein root partitions ke saath 8 apps ko DL mila, aur kernel ka `EBUSY` saaf `DENY why=kernel` bana ([result](../architecture/kernel/qemu/results/2026-12-27-zl-admitd.md)). zl-audiod aur zl-sensord bhi ab apna RT contract zl-admitd se lete hain (`zl_admit_rt_thread`): QEMU mein dono `SCHED_DEADLINE` pe alag RT CPUs pe, aur zl-admitd na ho to `--cpu/--fifo` ([result](../architecture/kernel/qemu/results/2026-12-27-daemons-admit.md)). Baaki: renegotiation, app manifest se contract, zl-init ke saath ek hisaab, sirf RT thread ka cgroup.
 
 **Kaise banana hai:**
 

@@ -25,7 +25,7 @@ ZL_HW_SOCK=/run/zl/sensor.sock zl-hw stream /hw/orientation --count 5
 cat /run/zl/sensord
 ```
 
-Options: `--hw-sock`, `--out-sock` (default `/run/zl/sensor.sock`), `--gyro` / `--accel` (default `/hw/gyro`, `/hw/accel`), `--rate` (default 200), `--beta` (default 0.1; 0 = sirf gyro), `--status` (default `/run/zl/sensord`), `--cpu`, `--fifo`, `--no-mlock`.
+Options: `--hw-sock`, `--out-sock` (default `/run/zl/sensor.sock`), `--gyro` / `--accel` (default `/hw/gyro`, `/hw/accel`), `--rate` (default 200), `--beta` (default 0.1; 0 = sirf gyro), `--status` (default `/run/zl/sensord`), `--cpu`, `--fifo`, `--admit-runtime-us N` (fusion thread ka contract zl-admitd se, period 1 ms; [result](../../kernel/qemu/results/2026-12-27-daemons-admit.md)), `--admit-sock`, `--no-mlock`. Halat file ki `rt` line batati hai thread DEADLINE pe hai ya FIFO pe.
 
 **Output format** `orient` (`struct zl_hw_orient`, [`../../hwd/include/zl_hw.h`](../../hwd/include/zl_hw.h)): `qw qx qy qz` (body se duniya), `roll pitch yaw` (rad, ZYX), `flags` (`ZL_ORIENT_SETTLING` shuru ke 200 samples). Sample ka `ts_ns` = us gyro sample ka pal jisse ye bana.
 

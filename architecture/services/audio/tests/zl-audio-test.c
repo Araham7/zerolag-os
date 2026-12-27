@@ -7,6 +7,7 @@
 #include "zl_ring_hot.h"
 #include "zl_ring_ctl.h"
 #include "zl_audio.h"
+#include "zl_admit.h"
 #include <math.h>
 #include <pthread.h>
 #include <errno.h>
@@ -25,6 +26,7 @@ int zl_audiod_main(int argc, char **argv);
 
 static const char *HW = "/tmp/zl-at-hw.sock", *NODES = "/tmp/zl-at.nodes", *MAP = "/tmp/zl-at.toml";
 static const char *APP = "/tmp/zl-at-cap.sock", *VER = "/tmp/zl-at-capv.sock", *CONF = "/tmp/zl-at-caps.conf";
+static const char *ADM = "/tmp/zl-at-admit.sock", *ADMST = "/tmp/zl-at-admit.status";
 static const char *OUT = "/tmp/zl-at-audio.sock", *ST = "/tmp/zl-at-audio.status", *PLAY = "/tmp/zl-at-play.sock";
 static int fails;
 static pid_t capd, hwd, aud;
@@ -46,6 +48,7 @@ static pid_t start_hwd(void)
 	return p;
 }
 
+static const char *admit_rt = "0";
 static pid_t start_aud_mic(const char *gain, const char *cap_sock, const char *mic)
 {
 	unlink(ST);
@@ -53,8 +56,8 @@ static pid_t start_aud_mic(const char *gain, const char *cap_sock, const char *m
 	if (!p) {
 		char *av[] = { "zl-audiod", "--hw-sock", (char *)HW, "--cap-sock", (char *)cap_sock, "--out-sock", (char *)OUT, "--status", (char *)ST,
 		               "--gain-db", (char *)gain, "--cpu", cpu_arg, "--fifo", fifo_arg, "--prefill", prefill_arg, "--play-sock", (char *)PLAY,
-		               "--mic", (char *)mic, "--no-mlock", NULL };
-		_exit(zl_audiod_main(22, av));
+		               "--mic", (char *)mic, "--admit-runtime-us", (char *)admit_rt, "--admit-sock", (char *)ADM, "--no-mlock", NULL };
+		_exit(zl_audiod_main(26, av));
 	}
 	for (int i = 0; i < 300 && access(ST, F_OK); i++) msleep(10);
 	return p;
@@ -215,6 +218,71 @@ static int t_bad_ring(void)
 	msleep(100);
 	printf("    galat format ring: \"%s\"; bina fds: \"%s\"; zl-audiod zinda %s, apps %lld\n", rep, rep2, kill(aud, 0) ? "nahi" : "haan", stv("apps"));
 	CHECK(!strncmp(rep, "ERR why=bad", 11) && !strncmp(rep2, "ERR why=bad", 11) && kill(aud, 0) == 0 && stv("apps") == 0, "galat ring\n");
+	return 0;
+}
+
+static pid_t start_admitd(const char *limit)
+{
+	unlink(ADM);
+	pid_t p = fork();
+	if (!p) {
+		char *av[] = { "zl-admitd", "--rt-cpus", "2-3", "--sock", (char *)ADM, "--status", (char *)ADMST, "--hwmap", (char *)MAP,
+		               "--thermal-dir", "/tmp/zl-at-koi-thermal-nahi", "--limit", (char *)limit, "--soft-limit", (char *)limit, NULL };
+		_exit(zl_admitd_main(15, av));
+	}
+	for (int i = 0; i < 300 && access(ADM, F_OK); i++) msleep(10);
+	return p;
+}
+/* zl-admitd ki LIST mein ye naam hai? */
+static int admit_has(const char *name)
+{
+	int fd = zl_admit_connect(ADM); if (fd < 0) return -1;
+	char b[4096] = ""; zl_admit_list(fd, b, sizeof b); close(fd);
+	return strstr(b, name) != NULL;
+}
+
+static int t_admit_grant(void)
+{
+	pid_t ad = start_admitd("0.95");
+	stop(&aud, SIGTERM); admit_rt = "200";
+	aud = start_aud("-6", APP);
+	msleep(1200);
+	char rt[256] = ""; stline("rt", rt, sizeof rt);
+	int has = admit_has("zl-audiod.speaker");
+	long long played = stv("played");
+	stop(&aud, SIGTERM);
+	msleep(100);
+	int gone = admit_has("zl-audiod.speaker") == 0;
+	printf("    zl-admitd (hisaab, RT CPUs 2-3): rt \"%s\"; LIST mein contract %s, mic played %lld; zl-audiod band to contract %s\n",
+	       rt, has == 1 ? "hai" : "nahi", played, gone ? "khatam" : "bacha");
+	stop(&ad, SIGTERM);
+	CHECK(strstr(rt, "contract id=") && (strstr(rt, "cpu=2") || strstr(rt, "cpu=3")) && has == 1 && played > (emu ? 500 : 900) && gone, "contract\n");
+	return 0;
+}
+
+static int t_admit_deny(void)
+{
+	pid_t ad = start_admitd("0.1");                   /* 200/1000 = 0.2 fit nahi hoga */
+	aud = start_aud("-6", APP);
+	msleep(1200);
+	char rt[256] = ""; stline("rt", rt, sizeof rt);
+	long long played = stv("played");
+	stop(&aud, SIGTERM); stop(&ad, SIGTERM);
+	printf("    zl-admitd ne mana kiya: rt \"%.120s\"; phir bhi mic played %lld\n", rt, played);
+	CHECK(strstr(rt, "DENY why=cpu") && played > (emu ? 500 : 900), "deny\n");
+	return 0;
+}
+
+static int t_admit_none(void)
+{
+	unlink(ADM);
+	aud = start_aud("-6", APP);
+	msleep(1200);
+	char rt[256] = ""; stline("rt", rt, sizeof rt);
+	long long played = stv("played");
+	printf("    zl-admitd hai hi nahi: rt \"%s\"; mic played %lld\n", rt, played);
+	admit_rt = "0";
+	CHECK(strstr(rt, "zl-admitd nahi") && played > (emu ? 500 : 900), "fallback\n");
 	return 0;
 }
 
@@ -406,9 +474,12 @@ int main(int argc, char **argv)
 	result("10 app kill -9: zl-audiod zinda, slot saaf, nayi app jud sake", t_app_kill());
 	result("11 8 apps tak, nauvi ko mana", t_app_full());
 	result("12 galat ring / bina fds: mana, crash nahi", t_bad_ring());
-	result("13 SIGTERM pe saaf band", t_term());
+	result("13 contract: zl-admitd se GRANT, speaker thread grant ke CPU pe; band = contract khatam", t_admit_grant());
+	result("14 zl-admitd DENY: --cpu/--fifo pe chalta hai", t_admit_deny());
+	result("15 zl-admitd nahi: --cpu/--fifo pe chalta hai", t_admit_none());
+	result("16 SIGTERM pe saaf band", t_term());
 	stop(&aud, SIGKILL); stop(&hwd, SIGTERM); stop(&capd, SIGTERM);
-	unlink(MAP); unlink(CONF); unlink(ST); unlink("/tmp/zl-at.caps");
+	unlink(MAP); unlink(CONF); unlink(ADMST); unlink(ST); unlink("/tmp/zl-at.caps");
 	printf("%s: %d fail\n", fails ? "FAIL" : "PASS", fails);
 	return fails;
 }

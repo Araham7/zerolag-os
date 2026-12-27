@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -110,4 +111,41 @@ int zl_admit_release(int fd, uint32_t id)
 int zl_admit_list(int fd, char *buf, size_t cap)
 {
 	return xfer(fd, "LIST", buf, cap);
+}
+
+static void pin_fifo(int cpu, int fifo)
+{
+	if (cpu >= 0) { cpu_set_t cs; CPU_ZERO(&cs); CPU_SET(cpu, &cs); sched_setaffinity(0, sizeof cs, &cs); }   /* 0 = yahi thread */
+	if (fifo > 0) { struct sched_param sp = { .sched_priority = fifo }; sched_setscheduler(0, SCHED_FIFO, &sp); }
+}
+
+int zl_admit_rt_thread(const struct zl_admit_rt *o, char *desc, size_t cap, int *cpu_out)
+{
+	char why[200] = "contract nahi maanga";
+	*cpu_out = o->cpu;
+	if (o->runtime_us) {
+		int fd = zl_admit_connect(o->sock ? o->sock : ZL_ADMIT_SOCK);
+		if (fd < 0) snprintf(why, sizeof why, "zl-admitd nahi: %s", strerror(-fd));
+		else {
+			struct zl_admit_req r = { .name = o->name, .cls = o->cls, .runtime_us = o->runtime_us, .period_us = o->period_us,
+			                          .tid = (pid_t)syscall(SYS_gettid) };
+			struct zl_admit_reply rep;
+			int e = zl_admit_request(fd, &r, &rep);
+			if (e) snprintf(why, sizeof why, "zl-admitd se baat nahi: %s", strerror(-e));
+			else if (rep.granted && rep.applied) {
+				*cpu_out = rep.cpu;
+				snprintf(desc, cap, "deadline cpu=%d id=%u runtime_us=%u period_us=%u util=%.3f", rep.cpu, rep.id, o->runtime_us, o->period_us, rep.util);
+				return fd;
+			} else if (rep.granted) {
+				*cpu_out = rep.cpu;
+				pin_fifo(rep.cpu, o->fifo);
+				snprintf(desc, cap, "fifo cpu=%d prio=%d contract id=%u (sirf hisaab, kernel pe nahi)", rep.cpu, o->fifo, rep.id);
+				return fd;
+			} else snprintf(why, sizeof why, "DENY why=%s %s", rep.why, rep.reason);
+			close(fd);
+		}
+	}
+	pin_fifo(o->cpu, o->fifo);
+	snprintf(desc, cap, "fifo cpu=%d prio=%d (%s)", o->cpu, o->fifo, why);
+	return -1;
 }
