@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# build-initramfs.sh: chhota busybox initramfs, jisme static cyclictest + hackbench hain.
+# build-initramfs.sh: chhota busybox initramfs, jisme static cyclictest + hackbench + zl-dltest hain.
 # Output: $WORK/initramfs.cpio.gz
 set -euo pipefail
 
@@ -53,7 +53,9 @@ echo ">> busybox $BB_VER"
 echo ">> rootfs"
 mkdir -p "$ROOT"/{proc,sys,dev,tmp,root,usr/bin}
 cp "rt-tests-$RT_VER/cyclictest" "rt-tests-$RT_VER/hackbench" "$ROOT/usr/bin/"
-"${CC_PREFIX}strip" "$ROOT/usr/bin/cyclictest" "$ROOT/usr/bin/hackbench"
+# apna SCHED_DEADLINE test (zl.test=dl)
+"${CC_PREFIX}gcc" -O2 -Wall -static -pthread "$HERE/zl-dltest.c" -o "$ROOT/usr/bin/zl-dltest"
+"${CC_PREFIX}strip" "$ROOT/usr/bin/cyclictest" "$ROOT/usr/bin/hackbench" "$ROOT/usr/bin/zl-dltest"
 install -m 755 "$HERE/init" "$ROOT/init"
 
 ( cd "$ROOT" && find . -print0 | cpio --null -o -H newc --owner root:root 2>/dev/null ) | gzip -9 > "$WORK/initramfs.cpio.gz"

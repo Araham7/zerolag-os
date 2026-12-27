@@ -3,12 +3,15 @@
 # Kernel cmdline se chalta hai:
 #   zl.test=baseline (default)  -> cyclictest idle + load, phir band
 #   zl.test=noise               -> osnoise + timerlat tracer, idle + load, phir band
+#   zl.test=dl                  -> SCHED_DEADLINE test (zl-dltest): admission, pin, audio/touch
+#                                  jaise tasks idle + load + CPU hog ke saath, overrun check
 #   zl.test=shell               -> seedha shell
 #   zl.dur=30                   -> har cyclictest run kitne second
 #   zl.cpus=2,3                 -> cyclictest sirf in CPUs pe (default: sab online CPUs,
 #                                  isolcpus wale bhi)
 #   zl.hk=0,1                   -> noise test ka hackbench load sirf in CPUs pe
 #                                  (default: online CPUs mein se zl.cpus ke alawa)
+#   zl.dlspec=a:2000:10000:10000:1500,b:...  -> dl test ke tasks (name:runtime:deadline:period:work, us)
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev 2>/dev/null
@@ -18,12 +21,14 @@ mount -t debugfs none /sys/kernel/debug 2>/dev/null
 mount -t tracefs none /sys/kernel/tracing 2>/dev/null
 
 TEST=baseline; DUR=30; CPUS=; HK=
+DLSPEC=audio1:2000:10000:10000:1500,audio2:2000:10000:10000:1500,touch:300:1000:1000:200
 for a in $(cat /proc/cmdline); do
   case "$a" in
     zl.test=*) TEST="${a#zl.test=}";;
     zl.dur=*)  DUR="${a#zl.dur=}";;
     zl.cpus=*) CPUS="${a#zl.cpus=}";;
     zl.hk=*)   HK="${a#zl.hk=}";;
+    zl.dlspec=*) DLSPEC="${a#zl.dlspec=}";;
   esac
 done
 # /init khud housekeeping CPUs pe chalta hai (isolcpus wale CPU uske mask mein nahi hote),
@@ -70,14 +75,53 @@ load_stop() {
   echo "load band (bache hackbench: $(pidof hackbench | wc -w))"
 }
 
+# housekeeping = online CPUs jo test list mein nahi hain (zl.hk= se khud bhi de sakte ho)
+hk_default() {
+  [ -n "$HK" ] && return
+  want=" $(cpulist "$CPUS" | tr '\n' ' ') "
+  HK=$(cpulist "$(cat /sys/devices/system/cpu/online)" | while read c; do
+    case "$want" in *" $c "*) ;; *) echo "$c";; esac; done | tr '\n' ',' | sed 's/,$//')
+}
+
+if [ "$TEST" = dl ]; then
+  hk_default
+  SPECS=$(echo "$DLSPEC" | tr ',' ' ')
+  echo "load cpus (hackbench): ${HK:-sab}"
+  echo "DL limit: sched_rt_runtime_us=$(cat /proc/sys/kernel/sched_rt_runtime_us) sched_rt_period_us=$(cat /proc/sys/kernel/sched_rt_period_us)"
+  for c in /sys/kernel/debug/sched/fair_server/cpu*; do
+    [ -d "$c" ] && echo "fair_server ${c##*/}: runtime $(cat $c/runtime) ns / period $(cat $c/period) ns"
+  done
+  echo "dl tasks: $SPECS"
+
+  echo; echo "===== [1/7] admission: 2 ms / 10 ms tasks on CPUs $CPUS ====="
+  zl-dltest admit "$CPUS" 2000 10000
+  if [ -n "$HK" ]; then
+    echo; echo "===== [2/7] admission: 2 ms / 10 ms tasks on housekeeping CPUs $HK ====="
+    zl-dltest admit "$HK" 2000 10000
+  fi
+  echo; echo "===== [3/7] ek CPU pe pin (CPU ${CPUS%%[-,]*}) ====="
+  zl-dltest pin "${CPUS%%[-,]*}" "$CPUS"
+
+  echo; echo "===== [4/7] DL tasks idle, ${DUR}s, cpus $CPUS ====="
+  zl-dltest run "$DUR" "$CPUS" $SPECS
+  load_start "$HK"
+  echo; echo "===== [5/7] DL tasks + hackbench load (cpus ${HK:-sab}), ${DUR}s ====="
+  zl-dltest run "$DUR" "$CPUS" $SPECS
+  setsid zl-dltest hog "$CPUS" & HOG=$!
+  echo; echo "===== [6/7] DL tasks + hackbench + CPU hog on ${CPUS} (normal tasks), ${DUR}s ====="
+  zl-dltest run "$DUR" "$CPUS" $SPECS
+  kill -9 "$HOG" 2>/dev/null; wait "$HOG" 2>/dev/null
+  load_stop
+  echo; echo "===== [7/7] overrun check: work 1.5 ms > runtime 1 ms (miss aane chahiye), 10s ====="
+  zl-dltest run 10 "$CPUS" over:1000:10000:10000:1500
+  echo; echo "===== done ====="
+  sync
+  poweroff -f
+fi
+
 if [ "$TEST" = noise ]; then
   T=/sys/kernel/tracing
-  if [ -z "$HK" ]; then
-    # housekeeping = online CPUs jo test list mein nahi hain
-    want=" $(cpulist "$CPUS" | tr '\n' ' ') "
-    HK=$(cpulist "$(cat /sys/devices/system/cpu/online)" | while read c; do
-      case "$want" in *" $c "*) ;; *) echo "$c";; esac; done | tr '\n' ',' | sed 's/,$//')
-  fi
+  hk_default
   echo "load cpus (hackbench): ${HK:-sab}"
 
   # osnoise: har test CPU pe ek kthread 1 s period mein poora 1 s CPU pe ghoomta hai

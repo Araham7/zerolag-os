@@ -8,11 +8,11 @@ zl-kernel mainline Linux ka fork hai (alag repo [`Araham7/zl-kernel`](https://gi
 - [`config/`](config/)
 - [`drivers/`](drivers/)
 - [`patches/`](patches/)
-- [`qemu/`](qemu/): laptop pe QEMU build, boot, cyclictest, aur RT cores ka osnoise/timerlat test
+- [`qemu/`](qemu/): laptop pe QEMU build, boot, cyclictest, RT cores ka osnoise/timerlat test, aur SCHED_DEADLINE test (`zl-dltest`)
 - [`rtpm/`](rtpm/)
 - [`tracepoints/`](tracepoints/)
 
-**Abhi tak (2026-12-27):** `zl/7.3.y` = 7.3.11 + chune hue upstream fixes; QEMU mein PREEMPT_RT boot, cyclictest, aur RT cores (CPU 2-3) alag karke osnoise/timerlat test ho gaya ([result](qemu/results/2026-12-27-rt-cores-noise.md)). Baaki: asli hardware pe number, `rtpm/`, `patches/` mein series ki copy, board config.
+**Abhi tak (2026-12-27):** `zl/7.3.y` = 7.3.11 + chune hue upstream fixes; QEMU mein PREEMPT_RT boot, cyclictest, aur RT cores (CPU 2-3) alag karke osnoise/timerlat test ho gaya ([result](qemu/results/2026-12-27-rt-cores-noise.md)), aur CPU 2-3 pe SCHED_DEADLINE test: admission (9 audio task mile, 10th mana), affinity ke niyam, overrun signal sahi ([result](qemu/results/2026-12-27-sched-deadline.md)). Baaki: asli hardware pe number, `rtpm/`, `patches/` mein series ki copy, board config.
 
 Pura design: [`docs/architecture.md`](../../docs/architecture.md), section "Layer 1: zl-kernel".
 

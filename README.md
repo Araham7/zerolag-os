@@ -56,8 +56,9 @@ Har phase ke aakhir mein ek gate hai, jo pass hue bina aage nahi badhna. Phase 0
 | zl-kernel `zl/7.3.y`: Linux 7.3.11 + chune hue upstream fixes (authors wahi) | ho gaya | [`Araham7/zl-kernel`](https://github.com/Araham7/zl-kernel) |
 | arm64 PREEMPT_RT build + QEMU boot + cyclictest | ho gaya (QEMU TCG) | [`architecture/kernel/qemu/`](architecture/kernel/qemu/README.md) |
 | RT cores alag (`isolcpus`, `nohz_full`, `rcu_nocbs`) + osnoise/timerlat test | ho gaya (QEMU TCG): CPU 2-3 pe 30 s mein IRQ ~29,000 se 2-6 | [result](architecture/kernel/qemu/results/2026-12-27-rt-cores-noise.md) |
+| SCHED_DEADLINE test (`zl-dltest`): admission, affinity, overrun, idle + load | ho gaya (QEMU TCG): CPU 2-3 pe 2 ms / 10 ms ke 9 task mile, 10th mana; miss ke number TCG ke | [result](architecture/kernel/qemu/results/2026-12-27-sched-deadline.md) |
 | Asli latency number (arm64 KVM ya phone) | baaki | |
-| `zl-rtpm`, power policy, SCHED_DEADLINE | baaki | |
+| `zl-rtpm`, power policy | baaki | |
 | zl-ring, zl-init, zl-hwd sim | design ho gaya, code baaki | [`docs/architecture.md`](docs/architecture.md) |
 
 QEMU TCG ke latency number emulator ke hain, kernel ke nahi: TCG se sirf ye pakka hota hai ki config aur boot line sahi kaam karti hai.
