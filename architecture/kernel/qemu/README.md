@@ -66,7 +66,7 @@ Kaam ke variables (sab optional):
 - `ZL_PART=root` ke saath `ZL_TEST=noise`: noise test se pehle har RT CPU ka partition banta hai, aur load `taskset` ke bina chalta hai (cpuset use RT CPUs se door rakhe)
 - `ZL_TEST=irq`: audio IRQ thread jaisa FIFO thread aur DL tasks ek RT CPU pe (neeche dekho)
 - `ZL_INIT=1`: PID 1 shell `/init` nahi, apna [`zl-init`](../../init/zl-init/README.md) (`rdinit=/sbin/zl-init zl.run=/init`, `ZL_ISOL` ho to `zl.rt`/`zl.hk` bhi). Test script uska main program ban jaata hai
-- `ZL_TEST=svc` (`ZL_INIT=1` aur `EXTRA="zl.svcdir=/etc/zl/test-services"` ke saath): zl-init services ka test, [`test-services/`](test-services/) ki 9 dummy services. [result](results/2026-12-27-zl-init-services.md)
+- `ZL_TEST=svc` (`ZL_INIT=1` aur `EXTRA="zl.svcdir=/etc/zl/test-services"` ke saath): zl-init services ka test, [`test-services/`](test-services/) ki 12 dummy services. [result](results/2026-12-27-zl-init-services.md), [ready + memory lock result](results/2026-12-27-zl-init-ready.md)
 - `ZL_TEST=initcheck`: zl-init ka test (PID 1 kaun, boot log, orphans saaf hote hain, exit 3). `EXTRA="zl.respawn=N"` se respawn. [result](results/2026-12-27-zl-init.md)
 - `EXTRA="zl.rtsetup=1"`: `root` partition + housekeeping fix shell ki jagah asli program [`zl-rtsetup`](../../init/rtsetup/README.md) se (part, noise, irq test). [result](results/2026-12-27-zl-rtsetup.md)
 - `EXTRA="zl.hkfix=1"`: partition ke baad unbound workqueue, unbound kernel threads aur IRQs housekeeping CPUs pe (noise aur part test)

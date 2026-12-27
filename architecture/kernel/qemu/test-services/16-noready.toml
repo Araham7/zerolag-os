@@ -1,0 +1,15 @@
+# kabhi ready nahi bhejti: 1 s ke baad zl-init band kare
+name = "test-noreadyd"
+exec = "/usr/bin/zl-dltest svc 100 0 noready"
+class = "rt"
+cpu = 2
+
+[budget]
+policy = "deadline"
+runtime_us = 500
+period_us = 10000
+after_ready = true
+ready_timeout_ms = 1000
+
+[health]
+restart = "never"

@@ -1,0 +1,14 @@
+# purana tareeka: budget exec se pehle + strict mode, aur 300 ms taiyaari: startup mein hi SIGXCPU
+name = "test-oldstartd"
+exec = "/usr/bin/zl-dltest svc 100 300"
+class = "rt"
+cpu = 2
+
+[budget]
+policy = "deadline"
+runtime_us = 1000
+period_us = 10000
+overrun = "kill"
+
+[health]
+restart = "never"

@@ -29,7 +29,9 @@
 #include <dirent.h>
 #include <sched.h>
 #include <stdint.h>
+#include <poll.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
@@ -181,20 +183,25 @@ static void shutdown_now(int how, const char *why)
 //            runtime_us = 300  deadline_us = 2000  period_us = 2000   priority = 50 (fifo)
 //            overrun = "throttle"   # throttle (default): budget khatam = kernel agle period tak rokta hai
 //                                 # kill: SCHED_FLAG_DL_OVERRUN, SIGXCPU = band + overrun ginti + restart
+//            after_ready = true     # budget tab lagao jab service "ready" bheje (zl_service.h);
+//            ready_timeout_ms = 3000   tab tak service normal scheduler pe apni taiyaari karti hai
+//   [memory] lock = true             # service ready se pehle mlockall kare (ZL_MEMORY_LOCK=1), zl-init check
+//            max_mb = 64             # RLIMIT_AS
 //   [health] restart = "always"   # always | on-failure | never
 //            max_restarts = 3
 #define MAXSVC 32
 #define MAXARG 16
-enum { S_WAIT, S_RUN, S_DONE, S_FAILED, S_REFUSED, S_BLOCKED };
-static const char *sname[] = { "waiting", "running", "done", "failed", "refused", "blocked" };
+enum { S_WAIT, S_RUN, S_DONE, S_FAILED, S_REFUSED, S_BLOCKED, S_START };
+static const char *sname[] = { "waiting", "running", "done", "failed", "refused", "blocked", "starting" };
 struct svc {
 	char name[48], exec[256], class_[16], policy[16], restart[16], file[64], overrun[16];
 	char after[8][48]; int nafter;
 	int cpu, prio, max_restarts;
 	uint64_t run_us, dl_us, per_us;
 	int state, restarts, overruns, last_exit, err;
+	int after_ready, ready_ms, mlock, max_mb, readyfd, vmlck_kb;
 	pid_t pid;
-	double started;
+	double started, ready_deadline;
 };
 static struct svc svcs[MAXSVC];
 static int nsvc;
@@ -230,7 +237,7 @@ static int load_manifest(const char *dir, const char *fname, struct svc *sv)
 	memset(sv, 0, sizeof(*sv));
 	snprintf(sv->file, sizeof(sv->file), "%.60s", fname);
 	strcpy(sv->class_, "normal"); strcpy(sv->policy, "other"); strcpy(sv->restart, "on-failure"); strcpy(sv->overrun, "throttle");
-	sv->cpu = -1; sv->max_restarts = 3; sv->prio = 50;
+	sv->cpu = -1; sv->max_restarts = 3; sv->prio = 50; sv->ready_ms = 3000; sv->readyfd = -1;
 	int lineno = 0, bad = 0;
 	while (fgets(line, sizeof(line), f)) {
 		lineno++;
@@ -265,6 +272,10 @@ static int load_manifest(const char *dir, const char *fname, struct svc *sv)
 		else if (!strcmp(sect, "budget") && !strcmp(k, "period_us")) sv->per_us = strtoull(v, 0, 10);
 		else if (!strcmp(sect, "budget") && !strcmp(k, "priority")) sv->prio = atoi(v);
 		else if (!strcmp(sect, "budget") && !strcmp(k, "overrun")) unquote(sv->overrun, sizeof(sv->overrun), v);
+		else if (!strcmp(sect, "budget") && !strcmp(k, "after_ready")) sv->after_ready = !strcmp(v, "true");
+		else if (!strcmp(sect, "budget") && !strcmp(k, "ready_timeout_ms")) sv->ready_ms = atoi(v);
+		else if (!strcmp(sect, "memory") && !strcmp(k, "lock")) sv->mlock = !strcmp(v, "true");
+		else if (!strcmp(sect, "memory") && !strcmp(k, "max_mb")) sv->max_mb = atoi(v);
 		else if (!strcmp(sect, "health") && !strcmp(k, "restart")) unquote(sv->restart, sizeof(sv->restart), v);
 		else if (!strcmp(sect, "health") && !strcmp(k, "max_restarts")) sv->max_restarts = atoi(v);
 		// baaki keys (memory, watchdog) abhi padhi nahi jaati
@@ -282,7 +293,7 @@ static void write_status(void)
 {
 	FILE *f = fopen("/run/zl/services.tmp", "we");
 	if (!f) return;
-	fprintf(f, "%-18s %-8s %6s %4s %-9s %-16s %8s %8s %5s\n", "SERVICE", "STATE", "PID", "CPU", "POLICY", "BUDGET(us)", "RESTARTS", "OVERRUNS", "EXIT");
+	fprintf(f, "%-18s %-8s %6s %4s %-9s %-16s %8s %8s %5s %8s\n", "SERVICE", "STATE", "PID", "CPU", "POLICY", "BUDGET(us)", "RESTARTS", "OVERRUNS", "EXIT", "MLOCK_KB");
 	for (int i = 0; i < nsvc; i++) {
 		struct svc *v = &svcs[i];
 		char b[32] = "-";
@@ -290,8 +301,9 @@ static void write_status(void)
 		else if (!strcmp(v->policy, "fifo")) snprintf(b, sizeof(b), "prio %d", v->prio);
 		char cpu[16] = "-";
 		if (v->cpu >= 0) snprintf(cpu, sizeof(cpu), "%d", v->cpu);
-		fprintf(f, "%-18s %-8s %6d %4s %-9s %-16s %8d %8d %5d\n", v->name, sname[v->state],
-		        v->state == S_RUN ? v->pid : 0, cpu, v->policy, b, v->restarts, v->overruns, v->last_exit);
+		fprintf(f, "%-18s %-8s %6d %4s %-9s %-16s %8d %8d %5d %8d\n", v->name, sname[v->state],
+		        (v->state == S_RUN || v->state == S_START) ? v->pid : 0, cpu, v->policy, b, v->restarts,
+		        v->overruns, v->last_exit, v->vmlck_kb);
 	}
 	fclose(f);
 	rename("/run/zl/services.tmp", "/run/zl/services");
@@ -303,8 +315,24 @@ static struct svc *find_svc(const char *name)
 	return NULL;
 }
 
+// Scheduler budget lagao: tid 0 = khud (child), warna service ka thread (after_ready).
+// 0 = ok, warna errno.
+static int svc_apply_budget(struct svc *v, pid_t tid)
+{
+	if (!strcmp(v->policy, "deadline")) {
+		struct zl_sched_attr a = { .size = sizeof(a), .sched_policy = ZL_SCHED_DEADLINE,
+			.sched_flags = strcmp(v->overrun, "kill") ? 0 : ZL_FLAG_DL_OVERRUN, .sched_runtime = v->run_us * 1000,
+			.sched_deadline = v->dl_us * 1000, .sched_period = v->per_us * 1000 };
+		if (syscall(SYS_sched_setattr, tid, &a, 0)) return errno;
+	} else if (!strcmp(v->policy, "fifo")) {
+		struct sched_param sp = { .sched_priority = v->prio };
+		if (sched_setscheduler(tid, SCHED_FIFO, &sp)) return errno;
+	}
+	return 0;
+}
+
 // Child mein: cgroup, CPU, scheduler, phir exec. Galti ka errno pipe se parent ko.
-static void svc_child(struct svc *v, int errfd)
+static void svc_child(struct svc *v, int errfd, int readyw)
 {
 	sigprocmask(SIG_UNBLOCK, &init_mask, NULL);
 	setsid();
@@ -322,14 +350,23 @@ static void svc_child(struct svc *v, int errfd)
 			if (sched_setaffinity(0, sizeof(one), &one)) { e = errno; stage = "affinity"; }
 		}
 	}
-	if (!e && !strcmp(v->policy, "deadline")) {
-		struct zl_sched_attr a = { .size = sizeof(a), .sched_policy = ZL_SCHED_DEADLINE,
-			.sched_flags = strcmp(v->overrun, "kill") ? 0 : ZL_FLAG_DL_OVERRUN, .sched_runtime = v->run_us * 1000,
-			.sched_deadline = v->dl_us * 1000, .sched_period = v->per_us * 1000 };
-		if (syscall(SYS_sched_setattr, 0, &a, 0)) { e = errno; stage = "deadline"; }
-	} else if (!e && !strcmp(v->policy, "fifo")) {
-		struct sched_param sp = { .sched_priority = v->prio };
-		if (sched_setscheduler(0, SCHED_FIFO, &sp)) { e = errno; stage = "fifo"; }
+	if (!e && v->max_mb > 0) {
+		struct rlimit rl = { (rlim_t)v->max_mb << 20, (rlim_t)v->max_mb << 20 };
+		if (setrlimit(RLIMIT_AS, &rl)) { e = errno; stage = "max_mb"; }
+	}
+	if (!e && v->mlock) {
+		struct rlimit rl = { RLIM_INFINITY, RLIM_INFINITY };
+		setrlimit(RLIMIT_MEMLOCK, &rl);
+		setenv("ZL_MEMORY_LOCK", "1", 1);
+	}
+	if (!e && v->after_ready) {
+		// ready pipe: CLOEXEC ke bina ek nayi fd (>= 10), service zl_service_ready() se likhegi
+		int fd = fcntl(readyw, F_DUPFD, 10);
+		if (fd < 0) { e = errno; stage = "ready-fd"; }
+		else { char b[16]; snprintf(b, sizeof(b), "%d", fd); setenv("ZL_READY_FD", b, 1); }
+	} else if (!e) {
+		e = svc_apply_budget(v, 0);
+		if (e) stage = "deadline";
 	}
 	if (!e) {
 		char buf[256], *argv[MAXARG + 1];
@@ -350,16 +387,20 @@ static void svc_child(struct svc *v, int errfd)
 
 static void svc_start(struct svc *v)
 {
-	int pfd[2];
-	if (pipe2(pfd, O_CLOEXEC)) { LOG("%s: pipe: %s", v->name, strerror(errno)); v->state = S_FAILED; return; }
+	int pfd[2], rfd[2] = { -1, -1 };
+	if (pipe2(pfd, O_CLOEXEC) || (v->after_ready && pipe2(rfd, O_CLOEXEC))) {
+		LOG("%s: pipe: %s", v->name, strerror(errno)); v->state = S_FAILED; return;
+	}
 	pid_t p = fork();
-	if (p == 0) { close(pfd[0]); svc_child(v, pfd[1]); }
+	if (p == 0) { close(pfd[0]); if (rfd[0] >= 0) close(rfd[0]); svc_child(v, pfd[1], rfd[1]); }
 	close(pfd[1]);
-	if (p < 0) { close(pfd[0]); LOG("%s: fork: %s", v->name, strerror(errno)); v->state = S_FAILED; return; }
+	if (rfd[1] >= 0) close(rfd[1]);
+	if (p < 0) { close(pfd[0]); if (rfd[0] >= 0) close(rfd[0]); LOG("%s: fork: %s", v->name, strerror(errno)); v->state = S_FAILED; return; }
 	char msg[64] = "";
 	ssize_t n = read(pfd[0], msg, sizeof(msg) - 1);   // exec hua to EOF (CLOEXEC)
 	close(pfd[0]);
 	if (n > 0) {
+		if (rfd[0] >= 0) close(rfd[0]);
 		msg[n] = 0;
 		int e = atoi(msg);
 		char *stage = strchr(msg, ' ');
@@ -376,7 +417,13 @@ static void svc_start(struct svc *v)
 		}
 		return;
 	}
-	v->pid = p; v->state = S_RUN; v->started = uptime();
+	v->pid = p; v->started = uptime(); v->vmlck_kb = 0;
+	if (v->after_ready) {
+		v->state = S_START; v->readyfd = rfd[0]; v->ready_deadline = v->started + v->ready_ms / 1000.0;
+		LOG("%s: chali, pid %d, ready ka intezaar (%d ms tak), tab tak normal scheduler", v->name, p, v->ready_ms);
+		return;
+	}
+	v->state = S_RUN;
 	char cpu[16] = "";
 	if (v->cpu >= 0) snprintf(cpu, sizeof(cpu), " CPU %d", v->cpu);
 	LOG("%s: chali, pid %d%s, %s%s", v->name, p, cpu, v->policy,
@@ -433,7 +480,8 @@ static int svc_exited(pid_t p, int st)
 {
 	for (int i = 0; i < nsvc; i++) {
 		struct svc *v = &svcs[i];
-		if (v->state != S_RUN || v->pid != p) continue;
+		if ((v->state != S_RUN && v->state != S_START) || v->pid != p) continue;
+		if (v->readyfd >= 0) { close(v->readyfd); v->readyfd = -1; }
 		int fail = 1;
 		if (WIFEXITED(st)) { v->last_exit = WEXITSTATUS(st); fail = v->last_exit != 0;
 			LOG("%s: khatam, exit %d", v->name, v->last_exit); }
@@ -456,6 +504,72 @@ static int svc_exited(pid_t p, int st)
 		return 1;
 	}
 	return 0;
+}
+
+static int vmlck_kb(pid_t pid)
+{
+	char path[64], line[256];
+	snprintf(path, sizeof(path), "/proc/%d/status", pid);
+	FILE *f = fopen(path, "re");
+	int kb = -1;
+	while (f && fgets(line, sizeof(line), f))
+		if (!strncmp(line, "VmLck:", 6)) { kb = atoi(line + 6); break; }
+	if (f) fclose(f);
+	return kb;
+}
+
+// Service ne "ready TID" bheja (ya pipe band hui)
+static void svc_ready(struct svc *v)
+{
+	char msg[64];
+	ssize_t n = read(v->readyfd, msg, sizeof(msg) - 1);
+	close(v->readyfd); v->readyfd = -1;
+	if (n <= 0) return;                 // EOF: service ready se pehle band hui, svc_exited sambhalega
+	msg[n] = 0;
+	pid_t tid = v->pid;
+	if (!strncmp(msg, "ready", 5) && atoi(msg + 5) > 0) tid = atoi(msg + 5);
+	double ms = (uptime() - v->started) * 1000;
+	int e = svc_apply_budget(v, tid);
+	if (e) {
+		v->state = e == EBUSY ? S_REFUSED : S_FAILED; v->err = e;
+		LOG("%s: ready (%.0f ms), lekin budget nahi laga (%s): service band", v->name, ms,
+		    e == EBUSY ? "kernel ne mana kiya, CPU bhara" : strerror(e));
+		kill(v->pid, SIGKILL);
+		write_status();
+		return;
+	}
+	v->state = S_RUN;
+	v->vmlck_kb = vmlck_kb(v->pid);
+	LOG("%s: ready %.0f ms mein, thread %d pe %s budget laga%s", v->name, ms, tid, v->policy,
+	    v->mlock ? (v->vmlck_kb > 0 ? ", memory lock ok" : ", memory lock NAHI hua") : "");
+	write_status();
+}
+
+// main loop ke liye: ready ka intezaar kar rahi services ke fds aur sabse paas wala timeout
+static int svc_poll_setup(struct pollfd *pf, int max, int *idx, int *timeout_ms)
+{
+	int n = 0;
+	double now = uptime(), next = -1;
+	for (int i = 0; i < nsvc && n < max; i++) {
+		struct svc *v = &svcs[i];
+		if (v->state != S_START || v->readyfd < 0) continue;
+		pf[n].fd = v->readyfd; pf[n].events = POLLIN; pf[n].revents = 0; idx[n++] = i;
+		if (next < 0 || v->ready_deadline < next) next = v->ready_deadline;
+	}
+	*timeout_ms = next < 0 ? -1 : (next <= now ? 0 : (int)((next - now) * 1000) + 1);
+	return n;
+}
+
+static void svc_check_timeouts(void)
+{
+	double now = uptime();
+	for (int i = 0; i < nsvc; i++) {
+		struct svc *v = &svcs[i];
+		if (v->state != S_START || now < v->ready_deadline) continue;
+		LOG("%s: %d ms mein ready nahi aaya: service band (restart niyam lagega)", v->name, v->ready_ms);
+		v->ready_deadline = now + 3600;  // dobara log na ho; exit pe svc_exited sambhalega
+		kill(v->pid, SIGKILL);
+	}
 }
 
 int main(void)
@@ -488,6 +602,18 @@ int main(void)
 	long reaped = 0;
 	for (;;) {
 		struct signalfd_siginfo si;
+		// signalfd + ready pipes ek saath (poll); ready ka timeout bhi yahin
+		struct pollfd pf[MAXSVC + 1];
+		int idx[MAXSVC], tmo;
+		int np = svc_poll_setup(pf + 1, MAXSVC, idx, &tmo);
+		if (sfd >= 0) {
+			pf[0].fd = sfd; pf[0].events = POLLIN; pf[0].revents = 0;
+			int r = poll(pf, np + 1, tmo);
+			if (r < 0 && errno != EINTR) LOG("poll: %s", strerror(errno));
+			for (int i = 0; i < np; i++) if (pf[i + 1].revents) svc_ready(&svcs[idx[i]]);
+			svc_check_timeouts();
+			if (r <= 0 || !(pf[0].revents & POLLIN)) continue;
+		}
 		if (sfd < 0 || read(sfd, &si, sizeof(si)) != sizeof(si)) {
 			// signalfd nahi chala: purane tareeke se waitpid pe ruk jao
 			int st;

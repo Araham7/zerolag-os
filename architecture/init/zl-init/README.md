@@ -24,6 +24,7 @@ flowchart TB
 | `zl.hk=LIST` | housekeeping CPUs (`--hk`) | baaki online CPUs |
 | `zl.run=PATH` | main program | `/bin/sh` |
 | `zl.respawn=N` | main program khatam ho to N baar dobara | 0 |
+| (service ko) `ZL_READY_FD`, `ZL_MEMORY_LOCK` | zl-init service ke environment mein deta hai, `zl_service.h` padhta hai | |
 | `zl.svcdir=DIR` | services ki manifest files | `/etc/zl/services` |
 
 Har kadam ka log `[ boot se seconds] zl-init: ...` console pe aur `/run/zl/boot.log` mein. PID 1 kabhi exit nahi karta (exit = kernel panic): har galti sirf log hoti hai.
@@ -32,7 +33,7 @@ Har kadam ka log `[ boot se seconds] zl-init: ...` console pe aur `/run/zl/boot.
 
 Har service ki ek `.toml` file (format: [`../manifests/`](../manifests/README.md)). zl-init file naam ke order mein padhta hai, `after` ke hisaab se chalata hai, RT service ko uske CPU ke `zl.rtN` cgroup aur budget ke saath. Kernel budget mana kare (`EBUSY`) to `refused`. `overrun = "kill"` wali service `SIGXCPU` pe band hoti hai aur overrun ginti badhti hai. Restart `always` / `on-failure` / `never`, `max_restarts` tak. Halat `/run/zl/services` mein.
 
-Dhyan: budget `exec` se pehle lagta hai, to startup bhi pehle period mein ginta hai; isliye default `overrun = "throttle"`.
+Dhyan: budget `exec` se pehle lagta hai, to startup bhi pehle period mein ginta hai; isliye default `overrun = "throttle"`. Hal: `after_ready = true`. Service pehle normal scheduler pe taiyaari karti hai, phir [`zl_service.h`](zl_service.h) ka `zl_service_ready()` bulati hai (`[memory] lock = true` ho to mlockall bhi), aur zl-init us thread pe budget lagata hai. `ready_timeout_ms` tak ready nahi = band. `max_mb` = `RLIMIT_AS`. Status table mein `MLOCK_KB` (`VmLck`).
 
 ## Build
 
@@ -51,8 +52,8 @@ Services test: [`result`](../../kernel/qemu/results/2026-12-27-zl-init-services.
 ## Aage
 
 - ~~service manifests, `after` order, DL budget, `SIGXCPU` ginti~~: ho gaya
-- service "taiyaar" bataye tab DL lagana (startup budget mein na gine)
-- `[memory]` (mlockall, max_mb), watchdog
+- ~~service "taiyaar" bataye tab DL lagana, `[memory]` lock aur max_mb~~: ho gaya ([result](../../kernel/qemu/results/2026-12-27-zl-init-ready.md))
+- watchdog
 - `zl-ctl` control socket
 
 Wapas: [init/](../README.md)

@@ -198,9 +198,9 @@ if [ "$TEST" = svc ]; then
   echo "-- DL hisaab har CPU (total_bw):"
   awk '/^dl_rq\[/{c=$1} /\.dl_bw->total_bw/{printf "  %s %.3f\n", c, $NF/1048576}' /sys/kernel/debug/sched/debug
   echo; echo "===== [2/4] har chalti service ka scheduler aur CPU (kernel se) ====="
-  for n in test-audiod test-touchd test-big1d test-irqd test-uid; do
+  for n in test-audiod test-touchd test-big1d test-slowd test-irqd test-uid; do
     p=$(pid_of $n); [ -n "$p" ] && [ "$p" != 0 ] || { echo "$n: nahi chal rahi"; continue; }
-    echo "$n: pid $p, policy $(awk '/^policy/{print $3}' /proc/$p/sched), cpus $(awk '/^Cpus_allowed_list/{print $2}' /proc/$p/status), cgroup $(cat /proc/$p/cgroup)"
+    echo "$n: pid $p, policy $(for t in /proc/$p/task/*; do awk '/^policy/{print $3}' $t/sched; done | sort -u | tr '\n' ' '), VmLck $(awk '/^VmLck/{print $2}' /proc/$p/status) kB, cpus $(awk '/^Cpus_allowed_list/{print $2}' /proc/$p/status), cgroup $(cat /proc/$p/cgroup)"
   done
   echo; echo "===== [3/4] test-audiod ko kill -9: zl-init dobara chalaye? ====="
   old=$(pid_of test-audiod)

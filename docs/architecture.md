@@ -287,10 +287,12 @@ runtime_us = 300
 deadline_us = 2000
 period_us = 2000
 overrun = "throttle"    # throttle (default) | kill (SIGXCPU = band + ginti + restart)
+after_ready = true      # budget tab, jab service zl_service_ready() bhejti hai
+ready_timeout_ms = 3000
 
-[memory]                # abhi zl-init nahi padhta (baad mein)
-lock = true             # mlockall, hot path pe page fault nahi
-max_mb = 32
+[memory]
+lock = true             # service ready se pehle mlockall (zl_service.h), zl-init VmLck check
+max_mb = 32             # RLIMIT_AS
 
 [health]
 watchdog_ms = 100       # abhi nahi padhta (baad mein)
@@ -298,7 +300,7 @@ restart = "always"      # always | on-failure | never
 max_restarts = 3
 ```
 
-**Abhi tak (27 Dec):** zl-init ye manifests padh ke services chalata hai: `after` ka order, RT service apne CPU ke `zl.rtN` cgroup mein, DL/FIFO/normal policy, kernel ka `EBUSY` = service `refused`, `SIGXCPU` = overrun ginti, restart policy, halat `/run/zl/services` mein. QEMU mein 9 dummy services se test ([result](../architecture/kernel/qemu/results/2026-12-27-zl-init-services.md)). Seekh: budget `exec` se pehle lagta hai, to program ka startup bhi pehle period mein ginta hai; isliye default `overrun = "throttle"`, aur aage service "taiyaar" bataye tab zl-init DL lagaye.
+**Abhi tak (27 Dec):** zl-init ye manifests padh ke services chalata hai: `after` ka order, RT service apne CPU ke `zl.rtN` cgroup mein, DL/FIFO/normal policy, kernel ka `EBUSY` = service `refused`, `SIGXCPU` = overrun ginti, restart policy, halat `/run/zl/services` mein. QEMU mein 9 dummy services se test ([result](../architecture/kernel/qemu/results/2026-12-27-zl-init-services.md)). Seekh: budget `exec` se pehle lagta hai, to program ka startup bhi pehle period mein ginta hai; isliye default `overrun = "throttle"`. Iska hal bhi ho gaya: `after_ready = true` pe service normal scheduler pe taiyaari karti hai, [`zl_service.h`](../architecture/init/zl-init/zl_service.h) ka `zl_service_ready()` (mlockall + "ready TID") bhejti hai, tab zl-init us thread pe budget lagata hai; ready timeout pe band. 300 ms taiyaari wali service strict mode mein bachi ([result](../architecture/kernel/qemu/results/2026-12-27-zl-init-ready.md)).
 
 **Design:**
 

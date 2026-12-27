@@ -54,7 +54,7 @@ echo ">> rootfs"
 mkdir -p "$ROOT"/{proc,sys,dev,tmp,root,usr/bin}
 cp "rt-tests-$RT_VER/cyclictest" "rt-tests-$RT_VER/hackbench" "$ROOT/usr/bin/"
 # apna SCHED_DEADLINE test (zl.test=dl)
-"${CC_PREFIX}gcc" -O2 -Wall -static -pthread "$HERE/zl-dltest.c" -o "$ROOT/usr/bin/zl-dltest"
+"${CC_PREFIX}gcc" -O2 -Wall -static -pthread -I"$HERE/../../init/zl-init" "$HERE/zl-dltest.c" -o "$ROOT/usr/bin/zl-dltest"
 "${CC_PREFIX}gcc" -O2 -Wall -static "$HERE/../../init/rtsetup/zl-rtsetup.c" -o "$ROOT/usr/bin/zl-rtsetup"
 "${CC_PREFIX}strip" "$ROOT/usr/bin/cyclictest" "$ROOT/usr/bin/hackbench" "$ROOT/usr/bin/zl-dltest" "$ROOT/usr/bin/zl-rtsetup"
 install -m 755 "$HERE/init" "$ROOT/init"

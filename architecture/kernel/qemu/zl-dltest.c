@@ -5,9 +5,11 @@
 //                                    ek jaise DL threads tab tak banao jab tak kernel mana na kare
 //   zl-dltest pin CPU RD_CPUS        ek hi CPU ka mask DL ke saath (root domain se chhota) chalta hai ya nahi
 //   zl-dltest hog CPUS               har CPU pe ek normal (CFS) busy loop, band hone tak
-//   zl-dltest svc WORK_US              dummy service (zl-init ke test ke liye): har period WORK_US
-//                                    CPU khaao; scheduler zl-init lagata hai (DL pe sched_yield,
-//                                    warna 10 ms so jao). Band hone tak chalta hai
+//   zl-dltest svc WORK_US [STARTUP_MS] [noready]
+//                                    dummy service (zl-init ke test ke liye): pehle STARTUP_MS CPU
+//                                    khaao (program ka load/taiyaari jaisa), phir zl_service_ready()
+//                                    (noready = kabhi mat bhejo), phir har period WORK_US CPU khaao.
+//                                    Scheduler zl-init lagata hai (DL pe sched_yield, warna 10 ms so jao)
 //   zl-dltest irq DUR CPU PERIOD_US PRIO
 //                                    audio driver ke IRQ thread jaisa: SCHED_FIFO thread har PERIOD_US
 //                                    pe jaagta hai; kitni der se jaaga (wake latency) naapta hai
@@ -37,6 +39,7 @@
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
+#include "zl_service.h"   // architecture/init/zl-init/ (build mein -I)
 
 #ifndef SCHED_DEADLINE
 #define SCHED_DEADLINE 6
@@ -374,13 +377,18 @@ static int cmd_irq(int argc, char **argv)
 
 static int cmd_svc(int argc, char **argv)
 {
-	if (argc != 2) return fprintf(stderr, "use: svc WORK_US\n"), 2;
+	if (argc < 2 || argc > 4) return fprintf(stderr, "use: svc WORK_US [STARTUP_MS] [noready]\n"), 2;
 	uint64_t work = strtoull(argv[1], 0, 0);
-	int dl = sched_getscheduler(0) == SCHED_DEADLINE;
+	uint64_t startup_ms = argc > 2 ? strtoull(argv[2], 0, 0) : 0;
 	signal(SIGXCPU, SIG_DFL);              // budget se zyada = kernel ka SIGXCPU, process band
+	burn_cpu_us(startup_ms * 1000);        // taiyaari (load, init) jaisa kaam
+	if (!(argc > 3 && !strcmp(argv[3], "noready"))) {
+		int e = zl_service_ready();
+		if (e) fprintf(stderr, "svc: zl_service_ready: %s\n", strerror(-e));
+	}
 	for (;;) {
 		burn_cpu_us(work);
-		if (dl) sched_yield();             // DL: is period ka kaam khatam
+		if (sched_getscheduler(0) == SCHED_DEADLINE) sched_yield();   // DL: is period ka kaam khatam
 		else { struct timespec ts = { 0, 10000000 }; nanosleep(&ts, NULL); }
 	}
 }
@@ -394,12 +402,12 @@ int main(int argc, char **argv)
 	}
 	signal(SIGXCPU, on_xcpu);
 	if (!strcmp(argv[1], "hog")) return cmd_hog(argc - 1, argv + 1);
+	if (!strcmp(argv[1], "svc")) return cmd_svc(argc - 1, argv + 1);   // memory lock service khud (zl_service_ready)
 	mlockall(MCL_CURRENT | MCL_FUTURE);
 	if (!strcmp(argv[1], "run")) return cmd_run(argc - 1, argv + 1);
 	if (!strcmp(argv[1], "admit")) return cmd_admit(argc - 1, argv + 1);
 	if (!strcmp(argv[1], "pin")) return cmd_pin(argc - 1, argv + 1);
 	if (!strcmp(argv[1], "irq")) return cmd_irq(argc - 1, argv + 1);
-	if (!strcmp(argv[1], "svc")) return cmd_svc(argc - 1, argv + 1);
 	fprintf(stderr, "unknown command %s\n", argv[1]);
 	return 2;
 }

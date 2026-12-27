@@ -1,0 +1,22 @@
+# dheere start hone wali RT service: 300 ms taiyaari, phir ready. Budget ready ke baad lagta hai,
+# to strict mode (overrun = "kill") mein bhi startup se nahi marti. Memory lock + 64 MB seema.
+name = "test-slowd"
+exec = "/usr/bin/zl-dltest svc 100 300"
+class = "rt"
+cpu = 2
+
+[budget]
+policy = "deadline"
+runtime_us = 3000
+period_us = 10000
+overrun = "kill"
+after_ready = true
+ready_timeout_ms = 3000
+
+[memory]
+lock = true
+max_mb = 64
+
+[health]
+restart = "on-failure"
+max_restarts = 1
