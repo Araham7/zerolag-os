@@ -28,7 +28,7 @@ flowchart LR
 | [`src/hwmap.c`](src/hwmap.c) | `hwmap.toml` parser (galat node log ke saath chhoda jaata hai, baaki chalte hain) |
 | [`src/zl_hwd.c`](src/zl_hwd.c) | daemon: nodes, sim backend, decimation, zl-capd se verify, halat file |
 | [`zl-hwd.c`](zl-hwd.c), [`zl-hw.c`](zl-hw.c) | daemon aur CLI ke `main` |
-| [`tests/zl-hw-test.c`](tests/zl-hw-test.c) | 9 tests (neeche) |
+| [`tests/zl-hw-test.c`](tests/zl-hw-test.c) | 10 tests (neeche) |
 | [`../boards/sim/hwmap.toml`](../boards/sim/hwmap.toml) | sim board: gyro, accel, light, proximity, gps, mic |
 
 ## hwmap.toml
@@ -36,7 +36,7 @@ flowchart LR
 ```toml
 [node."/hw/gyro"]
 subsystem = "sim"         # abhi sirf sim; aage iio, gpiod, alsa ...
-signal = "sine3"          # sim: sine3 | const | tone | gps | motion_gyro | motion_accel
+signal = "sine3"          # sim: sine3 | const | tone | gps | motion_gyro | motion_accel | replay (file = ...)
 format = "vec3_f32"       # vec3_f32 | f32 | pcm_s16_48k | gps
 unit = "rad/s"            # schema hash mein jaata hai: unit badla to purani app attach nahi karegi
 rate_hz_max = 1000        # hardware ki sabse tez rate (mic: 1 ms blocks = 1000)
@@ -74,6 +74,25 @@ sequenceDiagram
 
 **Producer bhi RT kaam hai:** sensor ka producer thread normal priority pe ho to consumer (zl-audiod, zl-sensord) kitne bhi RT hon, der producer se aati hai. QEMU mein mic producer ko zl-audiod ke CPU pe `fifo = 85` dene se xruns ~5x kam aur mic -> speaker max 98.9 ms se 9 ms hua ([result](../kernel/qemu/results/2026-12-27-rt-producers.md)). RT boards pe `cpu` aur `fifo` bharo.
 
+## Recording replay
+
+Sensor ka data record karo aur baad mein dobara chalao (asli phone ka recording PC/QEMU pe bhi):
+
+```sh
+zl-hw record /hw/gyro --secs 6 > gyro.csv      # CSV: t_ms,x,y,z; mic: raw s16le
+```
+
+```toml
+[node."/hw/gyro"]
+signal = "replay"
+file = "/data/gyro.csv"
+format = "vec3_f32"
+rate_hz_max = 1000     # har line ek sample, isi rate pe
+loop = true            # khatam pe shuru se, pehle sample pe ZL_F_DISCONT (default); false = aakhri pe ruko
+```
+
+App ko fark nahi pata: wahi format, schema, rate aur decimation. Galat ya gayab file wala node log ke saath chhoda jaata hai. Halat file mein node ke neeche `replay FILE samples N loops M`. [result](../kernel/qemu/results/2026-12-27-zl-hwd-replay.md)
+
 ## Timestamps
 
 `ts_ns` us pal ka hai jab sample "hardware" pe bana (sim mein: producer ka tay kiya hua pal, `CLOCK_MONOTONIC`), app ke padhne ka nahi. Isliye `zl-hw stream` ka "ts jitter" sim pe 0 aata hai; asli number **sample se app tak latency** hai (pop ke pal se `ts_ns` ka farak). Producer ek poora period chook jaaye to halat file mein `LATE` badhta hai.
@@ -82,7 +101,7 @@ sequenceDiagram
 
 ```sh
 make                                     # build/zl-hwd, build/zl-hw, build/zl-hw-test
-make test                                # 9 tests (root nahi chahiye)
+make test                                # 10 tests (root nahi chahiye)
 make check                               # boards/sim/hwmap.toml jaancho
 ./build/zl-hwd --map ../boards/sim/hwmap.toml --no-mlock &
 ./build/zl-hw ls
@@ -113,7 +132,8 @@ NODE           FORMAT        RATE_HZ UNIT     SENSITIVE READERS    SAMPLES   LAT
 6. mic bina token `EPERM`, mic 500 Hz `ERANGE`, token ke saath 1 kHz tone (zero crossings se)
 7. zl-capd revoke: app ko `EVENT REVOKED`, usi token se dobara nahi
 8. 50 baar open/close (kuch bina CLOSE ke): zl-hwd ke fds wahi, readers 0
-9. `SIGTERM`: saaf band, socket aur halat file hatti hai
+9. replay: 100 line ki CSV 200 Hz pe, values sahi kram mein, loop pe `ZL_F_DISCONT` sirf pehle sample pe; gayab file wala node chhoda
+10. `SIGTERM`: saaf band, socket aur halat file hatti hai
 
 Natije: [`../kernel/qemu/results/2026-12-27-zl-hwd.md`](../kernel/qemu/results/2026-12-27-zl-hwd.md).
 

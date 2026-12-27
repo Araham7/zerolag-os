@@ -49,6 +49,8 @@ struct hwnode {
 	struct derived der[ZL_HW_MAX_RATES];
 	_Atomic uint64_t samples, late;
 	_Atomic uint64_t worst_late_ns;
+	uint8_t *rep; uint32_t rep_n;   /* replay: rep_n samples, har ek sz bytes */
+	_Atomic uint64_t loops;
 };
 
 struct hwd {
@@ -123,6 +125,52 @@ static void sim_fill(const struct zl_hw_node_cfg *c, uint64_t i, uint64_t ts_ns,
 	} else memset(out, 0, zl_hw_format_size(c->format));
 }
 
+/* replay file padho. PCM: raw s16le (48 frames = ek block). Baaki: CSV "t_ms,v1[,v2,v3]" (# wali lines
+ * comment); t_ms sirf jaankari, har line = ek sample node ki rate pe. 0 ya -errno. */
+#define REPLAY_MAX 1000000u
+static int nvals(int fmt);
+static int load_replay(struct hwnode *n)
+{
+	FILE *f = fopen(n->cfg.file, "re");
+	if (!f) return -errno;
+	size_t cap = 4096; uint32_t cnt = 0;
+	uint8_t *buf = malloc(cap * n->sz);
+	if (!buf) { fclose(f); return -ENOMEM; }
+	int e = 0;
+	if (n->cfg.format == ZL_FMT_PCM_S16_48K_1MS) {
+		struct zl_hw_pcm p;
+		while (cnt < REPLAY_MAX && fread(&p, sizeof p, 1, f) == 1) {
+			if (cnt == cap) { uint8_t *nb = realloc(buf, (cap *= 2) * n->sz); if (!nb) { e = -ENOMEM; break; } buf = nb; }
+			memcpy(buf + (size_t)cnt++ * n->sz, &p, n->sz);
+		}
+	} else {
+		char l[256]; int ln = 0, need = nvals(n->cfg.format);
+		while (cnt < REPLAY_MAX && fgets(l, sizeof l, f)) {
+			ln++;
+			char *p = l; while (*p == ' ' || *p == '\t') p++;
+			if (*p == '#' || *p == '\n' || !*p) continue;
+			double v[6] = { 0 }; int k = 0; char *end;
+			strtod(p, &end);                       /* t_ms */
+			p = end;
+			while (k < 6 && *p == ',') { v[k++] = strtod(p + 1, &end); if (end == p + 1) break; p = end; }
+			if (k < need) { fprintf(stderr, "zl-hwd: %s: line %d mein %d values chahiye, %d mile\n", n->cfg.file, ln, need, k); e = -EINVAL; break; }
+			if (cnt == cap) { uint8_t *nb = realloc(buf, (cap *= 2) * n->sz); if (!nb) { e = -ENOMEM; break; } buf = nb; }
+			uint8_t *s = buf + (size_t)cnt++ * n->sz; memset(s, 0, n->sz);
+			if (n->cfg.format == ZL_FMT_VEC3_F32) { struct zl_hw_vec3 *o = (void *)s; o->x = (float)v[0]; o->y = (float)v[1]; o->z = (float)v[2]; }
+			else if (n->cfg.format == ZL_FMT_F32) { struct zl_hw_f32 *o = (void *)s; o->v = (float)v[0]; }
+			else if (n->cfg.format == ZL_FMT_GPS) {
+				struct zl_hw_gps *o = (void *)s; o->lat = v[0]; o->lon = v[1]; o->alt = v[2];
+				o->fix = k > 3 ? (int)v[3] : 3; o->sats = k > 4 ? (int)v[4] : 0;
+			}
+		}
+	}
+	fclose(f);
+	if (!e && !cnt) e = -ENODATA;
+	if (e) { free(buf); return e; }
+	n->rep = buf; n->rep_n = cnt;
+	return 0;
+}
+
 static int nvals(int fmt) { return fmt == ZL_FMT_VEC3_F32 ? 3 : fmt == ZL_FMT_F32 ? 1 : fmt == ZL_FMT_GPS ? 3 : 0; }
 
 /* ek sample ko kam-rate ring mein jodo (box average = sasta anti-alias), N pura hone pe push */
@@ -176,11 +224,16 @@ static void *producer(void *arg)
 			if (lag > n->worst_late_ns) n->worst_late_ns = lag;
 		}
 		ZL_TRACE_BEGIN("sample");
-		sim_fill(&n->cfg, i, due, s);
+		uint16_t fl = 0;
+		if (n->rep) {                /* recording: ek line = ek sample; loop pe DISCONT (filter reset karein) */
+			uint64_t idx = n->cfg.loop ? i % n->rep_n : (i < n->rep_n ? i : n->rep_n - 1);
+			if (n->cfg.loop && i && !idx) { fl = ZL_F_DISCONT; n->loops++; }
+			memcpy(s, n->rep + idx * n->sz, n->sz);
+		} else sim_fill(&n->cfg, i, due, s);
 		/* sim ka timestamp "hardware" ka hi hai: jis pal ka sample tha (due), userspace ka nahi */
-		zl_ring_push(n->base, s, (uint16_t)n->sz, due, (uint32_t)i, 0);
+		zl_ring_push(n->base, s, (uint16_t)n->sz, due, (uint32_t)i, fl);
 		uint32_t nd = atomic_load_explicit(&n->n_der, memory_order_acquire);
-		for (uint32_t k = 0; k < nd; k++) feed_derived(n, &n->der[k], s, due, 0);
+		for (uint32_t k = 0; k < nd; k++) feed_derived(n, &n->der[k], s, due, fl);
 		n->samples++;
 		ZL_TRACE_END("sample");
 	}
@@ -256,6 +309,7 @@ static void write_nodes(struct hwd *h, const char *path)
 		        n->cfg.rate_hz_max, n->cfg.unit[0] ? n->cfg.unit : "-", n->cfg.sensitive ? "yes" : "no",
 		        zl_ring_server_node_readers(h->srv, n->cfg.path), (unsigned long long)n->samples,
 		        (unsigned long long)n->late, rates);
+		if (n->rep) fprintf(f, "  replay %s samples %u loops %llu\n", n->cfg.file, n->rep_n, (unsigned long long)n->loops);
 	}
 	fclose(f);
 	rename(tmp, path);
@@ -311,12 +365,17 @@ int zl_hwd_main(int argc, char **argv)
 		memset(n, 0, sizeof *n);
 		n->cfg = cfg[i];
 		n->sz = zl_hw_format_size(n->cfg.format);
+		if (!strcmp(n->cfg.signal, "replay")) {
+			if ((e = load_replay(n))) { fprintf(stderr, "zl-hwd: %s: replay file %s: %s, node chhoda\n", n->cfg.path, n->cfg.file, strerror(-e)); continue; }
+			fprintf(stderr, "zl-hwd: %s: %s se %u samples (%.1f s), %s\n", n->cfg.path, n->cfg.file, n->rep_n,
+			        (double)n->rep_n / n->cfg.rate_hz_max, n->cfg.loop ? "loop" : "aakhri pe ruko");
+		}
 		if ((e = mk_ring(h, n, n->cfg.rate_hz_max, n->cfg.slots, &n->base))) {
-			fprintf(stderr, "zl-hwd: %s ka ring nahi bana: %s (mlock? --no-mlock)\n", n->cfg.path, strerror(-e)); continue;
+			fprintf(stderr, "zl-hwd: %s ka ring nahi bana: %s (mlock? --no-mlock)\n", n->cfg.path, strerror(-e)); free(n->rep); continue;
 		}
 		struct zl_node_policy pol = { .any = 1, .require_token = (uint32_t)n->cfg.sensitive };
 		if ((e = zl_ring_server_add_node(h->srv, n->cfg.path, n->base, n->cfg.rate_hz_max, &pol))) {
-			fprintf(stderr, "zl-hwd: %s add nahi hua: %s\n", n->cfg.path, strerror(-e)); zl_ring_destroy(n->base); continue;
+			fprintf(stderr, "zl-hwd: %s add nahi hua: %s\n", n->cfg.path, strerror(-e)); zl_ring_destroy(n->base); free(n->rep); continue;
 		}
 		ok++;
 	}
@@ -343,6 +402,7 @@ int zl_hwd_main(int argc, char **argv)
 	zl_ring_server_destroy(h->srv);
 	for (int i = 0; i < h->n; i++) {
 		zl_ring_destroy(h->nodes[i].base);
+		free(h->nodes[i].rep);
 		for (uint32_t k = 0; k < h->nodes[i].n_der; k++) zl_ring_destroy(h->nodes[i].der[k].ring);
 	}
 	if (h->ver) zl_cap_verifier_close(h->ver);

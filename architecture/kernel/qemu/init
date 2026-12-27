@@ -308,6 +308,19 @@ if [ "$TEST" = ring ]; then
   echo "-- zl-audiod halat (5 s):"; grep -E '^(played|xruns|latency_us|wake_us|mixed|apps_total)' /run/zl/audio
   kill $Q4 $Q3 $Q2 $Q1 2>/dev/null; wait $Q4 $Q3 $Q2 $Q1 2>/dev/null
   zl-trace stats /tmp/tr2 | grep -E 'PROCESS|sample|period|xrun'
+  echo; echo "===== [1m/3] recording replay: zl-hw record se gyro/accel 4 s record, phir zl-hwd replay pe zl-sensord ====="
+  rm -rf /tmp/rp; mkdir -p /tmp/rp
+  zl-hwd --no-mlock 2>/dev/null & Q6=$!; sleep 1
+  zl-hw record /hw/gyro --secs 4 > /tmp/rp/gyro.csv 2>/dev/null & Q7=$!
+  zl-hw record /hw/accel --secs 4 > /tmp/rp/accel.csv 2>/dev/null; wait $Q7; kill $Q6; wait $Q6 2>/dev/null
+  echo "gyro.csv $(grep -vc '^#' /tmp/rp/gyro.csv) lines, accel.csv $(grep -vc '^#' /tmp/rp/accel.csv) lines; pehli line: $(sed -n 3p /tmp/rp/gyro.csv)"
+  awk '/^\[node."\/hw\/gyro"\]/{print; print "file = \"/tmp/rp/gyro.csv\""; n=1; next} /^\[node."\/hw\/accel"\]/{print; print "file = \"/tmp/rp/accel.csv\""; n=1; next} /^\[/{n=0} n && /^signal/{print "signal = \"replay\""; next} {print}' /etc/zl/hwmap.toml > /tmp/rp/rep.toml
+  zl-hwd --no-mlock --map /tmp/rp/rep.toml 2>&1 | grep replay & sleep 1
+  zl-sensord --no-mlock 2>/dev/null & Q9=$!; sleep 3
+  grep -E '^(state|gyro|accel|out|resets|orientation_deg)' /run/zl/sensord | tr '\n' ' '; echo
+  ZL_HW_SOCK=/run/zl/sensor.sock zl-hw stream /hw/orientation --secs 2 2>/dev/null | awk 'NR % 100 == 1' | head -4
+  grep -A1 -E '^/hw/(gyro|accel)' /run/zl/hw-nodes
+  kill $Q9 $(pidof zl-hwd) 2>/dev/null; wait $Q9 2>/dev/null; sleep 0.5
   echo; echo "===== [1j/3] zl-log-test: libzl-log (speed, bhara ring, threads), zl-logd ====="
   zl-log-test 2>/dev/null; echo "(exit $?)"
   echo; echo "===== [1k/3] zl-trace-test: libzl-trace, export, kernel ftrace record ====="

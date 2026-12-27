@@ -21,7 +21,8 @@ static int cmp_u64(const void *a, const void *b) { uint64_t x = *(const uint64_t
 
 static int usage(void)
 {
-	fprintf(stderr, "zl-hw ls\nzl-hw cat NODE [--cap]\nzl-hw stream NODE [--rate HZ] [--secs S | --count N] [--quiet] [--cap]\n");
+	fprintf(stderr, "zl-hw ls\nzl-hw cat NODE [--cap]\nzl-hw stream NODE [--rate HZ] [--secs S | --count N] [--quiet] [--cap]\n"
+	                "zl-hw record NODE [--rate HZ] [--secs S | --count N] [--cap] > file   (CSV t_ms,values; PCM: raw s16le)\n");
 	return 2;
 }
 
@@ -40,8 +41,8 @@ int main(int argc, char **argv)
 {
 	if (argc < 2) return usage();
 	if (!strcmp(argv[1], "ls")) return cmd_ls();
-	int is_cat = !strcmp(argv[1], "cat");
-	if ((!is_cat && strcmp(argv[1], "stream")) || argc < 3) return usage();
+	int is_cat = !strcmp(argv[1], "cat"), is_rec = !strcmp(argv[1], "record");
+	if ((!is_cat && !is_rec && strcmp(argv[1], "stream")) || argc < 3) return usage();
 	const char *node = argv[2];
 	uint32_t rate = 0; double secs = is_cat ? 2 : 5; long count = is_cat ? 1 : 0; int quiet = 0, cap = 0;
 	for (int i = 3; i < argc; i++) {
@@ -70,6 +71,11 @@ int main(int argc, char **argv)
 	if (tok >= 0) close(tok);       /* zl-hwd ne verify kar liya; stream ke liye ab zaroori nahi */
 	if (e) { fprintf(stderr, "zl-hw: %s nahi khula: %s %s\n", node, strerror(-e), why); zl_ring_client_destroy(c); return 1; }
 	int fmt = (int)in.sample_format;
+	if (is_rec) {
+		quiet = 1;
+		if (fmt != ZL_FMT_PCM_S16_48K_1MS)
+			printf("# zl-hw record %s %s %u Hz (zl-hwd replay: signal = \"replay\", file = ...)\n# t_ms,values\n", node, zl_hw_format_name(fmt), in.rate_hz);
+	}
 	if (!quiet || !is_cat)
 		fprintf(stderr, "%s: %s, %u Hz, ring %u slots, schema %016llx\n", node, zl_hw_format_name(fmt), in.rate_hz,
 		        in.slot_count, (unsigned long long)in.schema_hash);
@@ -91,6 +97,13 @@ int main(int argc, char **argv)
 			if ((size_t)(n - 1) < maxn && h.ts_ns > last_ts) dts[n - 1] = h.ts_ns - last_ts;
 		} else first_ts = h.ts_ns;
 		last_seq = h.seq; last_ts = h.ts_ns; n++;
+		if (is_rec) {
+			double tm = (double)(h.ts_ns - first_ts) / 1e6;
+			if (fmt == ZL_FMT_PCM_S16_48K_1MS) fwrite(buf, 1, (size_t)len, stdout);
+			else if (fmt == ZL_FMT_VEC3_F32) { const struct zl_hw_vec3 *v = (const void *)buf; printf("%.3f,%.7g,%.7g,%.7g\n", tm, v->x, v->y, v->z); }
+			else if (fmt == ZL_FMT_F32) { const struct zl_hw_f32 *v = (const void *)buf; printf("%.3f,%.7g\n", tm, v->v); }
+			else if (fmt == ZL_FMT_GPS) { const struct zl_hw_gps *g = (const void *)buf; printf("%.3f,%.8f,%.8f,%.2f,%d,%d\n", tm, g->lat, g->lon, g->alt, (int)g->fix, (int)g->sats); }
+		}
 		if (!quiet) {
 			char line[160]; zl_hw_format_print(fmt, buf, (size_t)len, line, sizeof line);
 			printf("%llu.%06llu  seq %-7u %s%s\n", (unsigned long long)(h.ts_ns / 1000000000ull), (unsigned long long)(h.ts_ns / 1000 % 1000000),
@@ -98,6 +111,7 @@ int main(int argc, char **argv)
 		}
 	}
 	if (!is_cat) {
+		FILE *so = is_rec ? stderr : stdout;     /* record: stdout pe data, stats stderr pe */
 		struct zl_ring_stats st; zl_ring_stats_get(rd, &st);
 		double hz = n > 1 ? (double)(n - 1) * 1e9 / (double)(last_ts - first_ts) : 0;
 		uint64_t m = n > 1 ? (n - 1 < maxn ? n - 1 : maxn) : 0;
@@ -106,7 +120,7 @@ int main(int argc, char **argv)
 		qsort(dts, m, sizeof *dts, cmp_u64);
 		uint64_t ml = n < maxn ? n : maxn;
 		qsort(lat, ml, sizeof *lat, cmp_u64);
-		printf("samples %llu, rate %.1f Hz (maanga %u), seq gaps %llu, khoye %llu\n"
+		fprintf(so, "samples %llu, rate %.1f Hz (maanga %u), seq gaps %llu, khoye %llu\n"
 		       "ts jitter p50 %.1f us p99 %.1f us max %.1f us; sample se app tak latency p50 %.1f us p99 %.1f us max %.1f us\n",
 		       (unsigned long long)n, hz, in.rate_hz, (unsigned long long)gaps, (unsigned long long)st.lost,
 		       m ? dts[m / 2] / 1e3 : 0, m ? dts[m * 99 / 100] / 1e3 : 0, m ? dts[m - 1] / 1e3 : 0,

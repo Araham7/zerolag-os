@@ -46,7 +46,7 @@ int         zl_hw_format_print(int fmt, const void *payload, size_t len, char *o
 struct zl_hw_node_cfg {
 	char     path[64];           /* "/hw/gyro" */
 	char     subsystem[16];      /* "sim" (aage iio, gpiod, alsa ...) */
-	char     signal[16];         /* sim: sine3 | const | tone | gps */
+	char     signal[16];         /* sim: sine3 | const | tone | gps | motion_gyro | motion_accel | replay */
 	char     unit[16];
 	int      format;             /* ZL_FMT_* */
 	uint32_t rate_hz_max;        /* PCM ke liye: blocks per second (1000 = 1 ms blocks) */
@@ -55,6 +55,8 @@ struct zl_hw_node_cfg {
 	int      sensitive;          /* 1 = zl-capd token chahiye */
 	int      cpu;                /* producer thread ka CPU (-1 = koi bhi) */
 	int      fifo;               /* SCHED_FIFO priority (0 = normal) */
+	char     file[128];          /* signal = "replay": recording (CSV, ya PCM ke liye raw s16le) */
+	int      loop;               /* replay: khatam pe shuru se (default 1), 0 = aakhri sample pe ruko */
 };
 
 /* hwmap.toml padho. *n = nodes. Galat node chhoda jaata hai (log ke saath). 0 ya -errno. */

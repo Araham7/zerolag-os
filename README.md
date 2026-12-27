@@ -95,6 +95,7 @@ Har phase ke aakhir mein ek gate hai, jo pass hue bina aage nahi badhna. Phase 0
 | zl-audiod, zl-sensord apna RT contract zl-admitd se (libzl-admit `zl_admit_rt_thread`) | ho gaya (PC + QEMU arm64): QEMU mein dono `SCHED_DEADLINE` pe alag RT CPUs (2, 3), daemon band = contract khatam; zl-admitd na ho ya mana kare to `--cpu/--fifo` | [result](architecture/kernel/qemu/results/2026-12-27-daemons-admit.md) |
 | zl-admitd kernel ke saare DL tasks ginta hai (zl-init services bhi) | ho gaya (QEMU arm64): CPU 3 pe bahar ka 0.4 DL task `kernel_other` dikha, 0.9 wali app ko kernel `EBUSY` ke bajaye `DENY` + offer 5500 us | [result](architecture/kernel/qemu/results/2026-12-27-admit-kernel-scan.md) |
 | zl-admitd contract renegotiation (hard ke liye soft contracts apne min tak kam, phir wapas) | ho gaya (PC + QEMU arm64): kernel pe music 6 ms se 4.5 ms hua, call ko DEADLINE mila, call jaate hi music ko 6 ms wapas; 9/9 tests | [result](architecture/kernel/qemu/results/2026-12-27-admit-renegotiation.md) |
+| zl-hwd recording replay (`zl-hw record`, `signal = "replay"`) | ho gaya (PC + QEMU arm64): 10/10 tests; sim se record karke replay pe zl-sensord sahi orientation deta hai | [result](architecture/kernel/qemu/results/2026-12-27-zl-hwd-replay.md) |
 | asli backends (gpiod, iio, alsa), app volume/stereo, thermal pe renegotiation | design ho gaya, code baaki | [`docs/architecture.md`](docs/architecture.md) |
 
 QEMU TCG ke latency number emulator ke hain, kernel ke nahi: TCG se sirf ye pakka hota hai ki config aur boot line sahi kaam karti hai.

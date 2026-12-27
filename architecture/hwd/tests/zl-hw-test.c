@@ -31,7 +31,10 @@ static void msleep(int ms) { struct timespec ts = { ms / 1000, (long)(ms % 1000)
 static const char *MAPTEXT =
 	"[node.\"/hw/gyro\"]\nsubsystem = \"sim\"\nsignal = \"sine3\"\nformat = \"vec3_f32\"\nunit = \"rad/s\"\nrate_hz_max = 1000\nvalue = 2.0\n"
 	"[node.\"/hw/light\"]\nsignal = \"sine3\"\nformat = \"f32\"\nunit = \"lux\"\nrate_hz_max = 10\nvalue = 200\n"
-	"[node.\"/hw/mic/0\"]\nsignal = \"tone\"\nformat = \"pcm_s16_48k\"\nunit = \"pcm\"\nrate_hz_max = 1000\nsensitive = true\n";
+	"[node.\"/hw/mic/0\"]\nsignal = \"tone\"\nformat = \"pcm_s16_48k\"\nunit = \"pcm\"\nrate_hz_max = 1000\nsensitive = true\n"
+	"[node.\"/hw/replay\"]\nsignal = \"replay\"\nfile = \"/tmp/zl-hw-test-replay.csv\"\nformat = \"vec3_f32\"\nrate_hz_max = 200\n"
+	"[node.\"/hw/replay-nahi\"]\nsignal = \"replay\"\nfile = \"/tmp/zl-hw-test-koi-file-nahi.csv\"\nformat = \"f32\"\nrate_hz_max = 10\n";
+static const char *REPLAY = "/tmp/zl-hw-test-replay.csv";
 
 /* ---- 1: hwmap.toml parser ---- */
 static int t_hwmap(void)
@@ -58,7 +61,7 @@ static int t_hwmap(void)
 	CHECK(cnt == 2 && !strcmp(n[0].path, "/hw/a") && !strcmp(n[1].path, "/hw/ok2"), "sahi nodes %d\n", cnt);
 	CHECK(errs == 10, "galtiyan %d (10 chahiye)\n", errs);
 	CHECK(n[0].slots == 64 && n[1].slots == 4096 && n[1].sensitive == 1 && n[0].cpu == -1, "defaults\n");
-	CHECK(zl_hwmap_parse(MAPTEXT, n, 8, &cnt, &errs) == 0 && cnt == 3 && errs == 0, "test map\n");
+	CHECK(zl_hwmap_parse(MAPTEXT, n, 8, &cnt, &errs) == 0 && cnt == 5 && errs == 0 && !strcmp(n[3].file, "/tmp/zl-hw-test-replay.csv") && n[3].loop == 1, "test map\n");
 	return 0;
 }
 
@@ -135,6 +138,36 @@ static int t_gyro(void)
 	CHECK(m.gaps == 0 && m.maxabs > 1.0 && m.maxabs <= 2.0001, "gaps/values\n");
 	struct app b;
 	CHECK(app_open(&b, "/hw/gyro", 0, sch ^ 1, -1, NULL) == -ENOTSUP, "galat schema khul gaya\n");
+	return 0;
+}
+
+static int nodes_line(const char *node, char *out, size_t cap);
+/* ---- replay: recording file se, loop pe DISCONT ---- */
+static int t_replay(void)
+{
+	struct app a; char why[160];
+	CHECK(app_open(&a, "/hw/replay", 0, 0, -1, why) == 0, "replay open: %s\n", why);
+	int n = 0, bad = 0, disc = 0, first = -1, wraps_ok = 1, prev = -1;
+	uint64_t end = zl_now_ns() + 900000000ull;           /* 200 Hz pe ~180 samples = 100 wali file ~2 baar */
+	while (zl_now_ns() < end) {
+		struct zl_sample_hdr h; struct zl_hw_vec3 v;
+		int l = zl_ring_pop(a.rd, &h, &v, sizeof v);
+		if (l == -EAGAIN) { zl_ring_wait(a.rd, zl_now_ns() + 50000000ull); continue; }
+		if (l != (int)sizeof v) break;
+		int k = (int)lrintf(v.x);
+		if (fabsf(v.y + v.x) > 1e-4f || fabsf(v.z - 0.5f) > 1e-6f || k < 0 || k > 99) bad++;
+		if (first < 0) first = k;
+		else if (k != (prev + 1) % 100) bad++;
+		if (h.flags & ZL_F_DISCONT) { disc++; if (k != 0) wraps_ok = 0; }
+		prev = k; n++;
+	}
+	app_close(&a);
+	char l[512] = ""; nodes_line("  replay", l, sizeof l);
+	int missing = nodes_line("/hw/replay-nahi", l + 256, 256) != 0;
+	printf("    100 line ki file, 200 Hz: 0.9 s mein %d samples, galat %d, DISCONT %d (sirf 0 pe: %s), file nahi wala node chhoda: %s\n",
+	       n, bad, disc, wraps_ok ? "haan" : "nahi", missing ? "haan" : "nahi");
+	printf("    halat: %s", l[0] ? l : "(replay line nahi)\n");
+	CHECK(n > 120 && !bad && disc >= 1 && wraps_ok && missing && strstr(l, "samples 100"), "replay\n");
 	return 0;
 }
 
@@ -295,6 +328,9 @@ int main(void)
 	result("2 SHA-256 aur schema hash", t_schema());
 
 	FILE *f = fopen(MAP, "w"); fputs(MAPTEXT, f); fclose(f);
+	f = fopen(REPLAY, "w"); fputs("# t_ms,x,y,z\n", f);
+	for (int i = 0; i < 100; i++) fprintf(f, "%d,%d,%d,0.5\n", i * 5, i, -i);
+	fclose(f);
 	f = fopen(CONF, "w"); fprintf(f, "grant uid=%u node=/hw/mic/0\nverifier uid=%u\n", getuid(), getuid()); fclose(f);
 	unlink(HW); unlink(APP); unlink(VER);
 	if (!(capd_pid = fork())) {
@@ -315,7 +351,8 @@ int main(void)
 	result("6 mic: bina token EPERM, token ke saath 1 kHz tone", t_mic());
 	result("7 zl-capd revoke -> stream band", t_revoke());
 	result("8 50 open/close, fd leak nahi", t_leak());
-	result("9 SIGTERM pe saaf band", t_term());
+	result("9 replay: recording file se, loop pe DISCONT, galat file wala node chhoda", t_replay());
+	result("10 SIGTERM pe saaf band", t_term());
 out:
 	if (hwd_pid) { kill(hwd_pid, SIGKILL); waitpid(hwd_pid, NULL, 0); }
 	kill(capd_pid, SIGTERM); waitpid(capd_pid, NULL, 0);
