@@ -23,7 +23,7 @@ flowchart LR
 
 | File | Kya hai |
 | --- | --- |
-| [`include/zl_hw.h`](include/zl_hw.h) | sample formats (`vec3_f32`, `f32`, `pcm_s16_48k`, `gps`), schema hash, `hwmap.toml` node struct |
+| [`include/zl_hw.h`](include/zl_hw.h) | sample formats (`vec3_f32`, `f32`, `pcm_s16_48k`, `gps`, `orient`), schema hash, `hwmap.toml` node struct |
 | [`src/zl_hw.c`](src/zl_hw.c) | formats, SHA-256 schema hash, sample ko text mein |
 | [`src/hwmap.c`](src/hwmap.c) | `hwmap.toml` parser (galat node log ke saath chhoda jaata hai, baaki chalte hain) |
 | [`src/zl_hwd.c`](src/zl_hwd.c) | daemon: nodes, sim backend, decimation, zl-capd se verify, halat file |
@@ -36,7 +36,7 @@ flowchart LR
 ```toml
 [node."/hw/gyro"]
 subsystem = "sim"         # abhi sirf sim; aage iio, gpiod, alsa ...
-signal = "sine3"          # sim: sine3 | const | tone | gps
+signal = "sine3"          # sim: sine3 | const | tone | gps | motion_gyro | motion_accel
 format = "vec3_f32"       # vec3_f32 | f32 | pcm_s16_48k | gps
 unit = "rad/s"            # schema hash mein jaata hai: unit badla to purani app attach nahi karegi
 rate_hz_max = 1000        # hardware ki sabse tez rate (mic: 1 ms blocks = 1000)

@@ -14,7 +14,7 @@ Hardware Tree ke upar baithne wali daemons. Har service zl-init se apne RT contr
 - [`modem/`](modem/)
 - [`net/`](net/)
 - [`power/`](power/)
-- [`sensord/`](sensord/)
+- [`sensord/`](sensord/): zl-sensord, gyro + accel -> /hw/orientation (bana, 27 Dec)
 
 Pura design: [`docs/architecture.md`](../../docs/architecture.md), section "Layer 7: Media services (audio, sensors, camera, GPS, fingerprint)".
 

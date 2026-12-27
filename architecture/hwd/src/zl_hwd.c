@@ -69,10 +69,38 @@ static void on_sig(int s) { (void)s; g_stop = 1; }
  * tone:  PCM 1 kHz sine, -12 dBFS (mic)
  * gps:   ek gol chakkar (Durgapur ke paas ka point, 10 m radius), 1 Hz ke hisaab se
  */
-static void sim_fill(const struct zl_hw_node_cfg *c, uint64_t i, void *out)
+/* chhota deterministic noise: -1 .. 1 (seed = sample ka pal, axis) */
+static double noise(uint64_t ts, int axis)
+{
+	uint64_t x = ts * 0x9E3779B97F4A7C15ull + (uint64_t)axis * 0xBF58476D1CE4E5B9ull;
+	x ^= x >> 31; x *= 0x94D049BB133111EBull; x ^= x >> 29;
+	return (double)(x >> 11) / (double)(1ull << 52) - 1.0;
+}
+
+static void sim_fill(const struct zl_hw_node_cfg *c, uint64_t i, uint64_t ts_ns, void *out)
 {
 	double t = (double)i / c->rate_hz_max;
 	double amp = c->value ? c->value : 1.0;
+	if (!strncmp(c->signal, "motion_", 7) && c->format == ZL_FMT_VEC3_F32) {
+		/* gyro aur accel ek hi ghumav se (zl-sensord ka test): T = ts (CLOCK_MONOTONIC, seconds).
+		 * R = Rz(yaw) Rx(roll), roll = 0.5 sin(2 pi 0.25 T), yaw = 0.5 T.
+		 * gyro (body) = (roll', yaw' sin roll, yaw' cos roll) + bias x 0.02 rad/s + noise 0.005
+		 * accel (body) = R^T (0, 0, g) = (0, g sin roll, g cos roll) + noise 0.05 m/s2 */
+		double T = (double)ts_ns * 1e-9, w = 2 * M_PI * 0.25;
+		double roll = 0.5 * sin(w * T), droll = 0.5 * w * cos(w * T), dyaw = 0.5;
+		struct zl_hw_vec3 *v = out;
+		if (!strcmp(c->signal, "motion_gyro")) {
+			v->x = (float)(droll + 0.02 + 0.005 * noise(ts_ns, 0));
+			v->y = (float)(dyaw * sin(roll) + 0.005 * noise(ts_ns, 1));
+			v->z = (float)(dyaw * cos(roll) + 0.005 * noise(ts_ns, 2));
+		} else {
+			const double g = 9.80665;
+			v->x = (float)(0.05 * noise(ts_ns, 3));
+			v->y = (float)(g * sin(roll) + 0.05 * noise(ts_ns, 4));
+			v->z = (float)(g * cos(roll) + 0.05 * noise(ts_ns, 5));
+		}
+		return;
+	}
 	if (!strcmp(c->signal, "sine3") && c->format == ZL_FMT_VEC3_F32) {
 		struct zl_hw_vec3 *v = out;
 		v->x = (float)(amp * sin(2 * M_PI * 0.5 * t));
@@ -145,7 +173,7 @@ static void *producer(void *arg)
 			n->late++;
 			if (lag > n->worst_late_ns) n->worst_late_ns = lag;
 		}
-		sim_fill(&n->cfg, i, s);
+		sim_fill(&n->cfg, i, due, s);
 		/* sim ka timestamp "hardware" ka hi hai: jis pal ka sample tha (due), userspace ka nahi */
 		zl_ring_push(n->base, s, (uint16_t)n->sz, due, (uint32_t)i, 0);
 		uint32_t nd = atomic_load_explicit(&n->n_der, memory_order_acquire);

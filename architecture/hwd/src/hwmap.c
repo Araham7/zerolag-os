@@ -37,7 +37,7 @@ static int finish(struct zl_hw_node_cfg *c, int line)
 	else if (c->format <= 0) why = "format chahiye (vec3_f32, f32, pcm_s16_48k, gps)";
 	else if (!c->rate_hz_max || c->rate_hz_max > 100000) why = "rate_hz_max 1 .. 100000";
 	else if (c->slots && (c->slots < 2 || (c->slots & (c->slots - 1)))) why = "slots 2 ki power";
-	else if (!c->signal[0]) why = "sim ke liye signal chahiye (sine3, const, tone, gps)";
+	else if (!c->signal[0]) why = "sim ke liye signal chahiye (sine3, const, tone, gps, motion_gyro, motion_accel)";
 	if (why) { fprintf(stderr, "hwmap: node %s (line %d): %s, chhoda\n", c->path[0] ? c->path : "?", line, why); return -1; }
 	if (!c->slots) {                   /* ~1 s ki history, 64 .. 4096 */
 		uint32_t s = 64; while (s < c->rate_hz_max && s < 4096) s <<= 1;

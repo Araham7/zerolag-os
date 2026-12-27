@@ -552,6 +552,8 @@ flowchart LR
 
 **Abhi tak (27 Dec):** [zl-audiod](../architecture/services/audio/README.md) ka pehla rasta bana: `/hw/mic/0` (zl-hwd, zl-capd token) -> mic thread -> fifo -> RT speaker thread (1 ms ghadi, sim board pe DAC ki jagah) -> gain + limiter, aur `/audio/out` monitor. Fifo khaali = xrun (chup + prefill), zl-hwd crash pe mic thread reconnect karta hai aur speaker thread nahi rukta. PC pe 7/7 tests, xrun 0, mic se speaker 1.2 ms (prefill 2). QEMU TCG mein thread 5-9 ms tak der se jaagta hai, isliye wahan 1 ms ka number bematlab ([result](../architecture/kernel/qemu/results/2026-12-27-zl-audiod.md)). Baaki: app playback + mixer, ALSA mmap.
 
+[zl-sensord](../architecture/services/sensord/README.md) bhi bana: Madgwick filter har gyro sample pe, sabse taza accel (20 ms se purana nahi) ke saath, output virtual node `/hw/orientation` 200 Hz. sim board ke gyro/accel ab ek hi jaane-pehchane ghumav se aate hain (gyro bias ke saath), isliye test sach se error naapta hai: roll/pitch max ~0.2 deg, sirf gyro se 12x behtar, PC aur QEMU dono pe ([result](../architecture/kernel/qemu/results/2026-12-27-zl-sensord.md)).
+
 **Audio ka latency budget (guess, naap ke badalna):** mic se speaker tak round-trip = ADC + 2 periods in + processing + 2 periods out + DAC, yaani 1 ms period pe lagbhag 5 ms. Isse kam karna ho to period 0.5 ms (24 frames) try karo, par tab xruns ka risk badhta hai.
 
 **Kaise banana hai:**
