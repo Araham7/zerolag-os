@@ -1072,6 +1072,8 @@ Laptop pe RT kernel aur `isolcpus` optional hain: pehle normal kernel pe naapo, 
 
 ## Banane ka order
 
+**Abhi tak (27 Dec):** M1, M2 aur M3 ho gaye (v2 header line 0 ke saath): [`include/`](include/), [`src/zl_ring.c`](src/zl_ring.c), [`tests/`](tests/), [`bench/`](bench/). [Result](../kernel/qemu/results/2026-12-27-zl-ring.md).
+
 Har milestone ke aakhir mein ek gate hai. Gate pass hue bina aage mat badhna (architecture.md ke roadmap jaisa).
 
 ```mermaid

@@ -24,6 +24,9 @@
 #                                  saaf hote hain ya nahi, phir exit 3 (zl-init zl.respawn se dobara chalata hai)
 #   zl.test=svc                 -> zl-init services ka test (zl.svcdir=/etc/zl/test-services ke saath):
 #                                  halat table, scheduler/CPU check, kill pe restart, overrun ginti
+#   zl.test=ring                -> zl-ring (architecture/ring/) ka test: zl-ring-test (correctness)
+#                                  aur zl-ring-bench (latency, producer/reader RT CPUs pe), idle + load.
+#                                  zl.ringn=N: correctness samples (default 200000)
 #   zl.hkfix=1                  -> partition ke baad unbound kernel threads aur workqueue ko
 #                                  housekeeping CPUs pe bhejo (noise aur part test)
 # PID 1 khud hai to mounts yahan; zl-init (rdinit=/sbin/zl-init zl.run=/init) ke neeche
@@ -37,7 +40,7 @@ mp tmpfs shm /dev/shm           # cyclictest ko shm_open chahiye
 mp debugfs none /sys/kernel/debug
 mp tracefs none /sys/kernel/tracing
 
-TEST=baseline; DUR=30; CPUS=; HK=; PART=; HKFIX=0; RTSETUP=0
+TEST=baseline; DUR=30; CPUS=; HK=; PART=; HKFIX=0; RTSETUP=0; RINGN=200000
 DLSPEC=audio1:2000:10000:10000:1500,audio2:2000:10000:10000:1500,touch:300:1000:1000:200
 for a in $(cat /proc/cmdline); do
   case "$a" in
@@ -49,6 +52,7 @@ for a in $(cat /proc/cmdline); do
     zl.part=*) PART="${a#zl.part=}";;
     zl.hkfix=*) HKFIX="${a#zl.hkfix=}";;
     zl.rtsetup=*) RTSETUP="${a#zl.rtsetup=}";;
+    zl.ringn=*) RINGN="${a#zl.ringn=}";;
   esac
 done
 # /init khud housekeeping CPUs pe chalta hai (isolcpus wale CPU uske mask mein nahi hote),
@@ -231,6 +235,25 @@ if [ "$TEST" = svc ]; then
   echo "kernel WARN/BUG: $(dmesg | grep -cE 'WARNING:|BUG:|lockup')"
   echo; echo "===== done (exit 0: zl-init services band karke power off karega) ====="
   exit 0
+fi
+
+if [ "$TEST" = ring ]; then
+  hk_default
+  A=$(cpulist "$CPUS" | sed -n 1p); B=$(cpulist "$CPUS" | sed -n 2p); [ -n "$B" ] || B=$A
+  echo; echo "===== [1/3] zl-ring-test: correctness, N=$RINGN ====="
+  zl-ring-test "$RINGN"; echo "(exit $?)"
+  ring_bench() {
+    for m in spin hybrid futex; do zl-ring-bench -m $m -r 1000 -n $((DUR * 1000)) -p "$A" -c "$B" -f 80; done
+  }
+  echo; echo "===== [2/3] zl-ring-bench: 1 kHz, ${DUR}s, producer CPU $A, reader CPU $B, FIFO 80, idle ====="
+  ring_bench
+  echo; echo "===== [3/3] wahi, hackbench load housekeeping CPUs ${HK:-sab} pe ====="
+  load_start "$HK"; sleep 2
+  ring_bench
+  load_stop
+  echo "kernel WARN/BUG: $(dmesg | grep -cE 'WARNING:|BUG:|lockup')"
+  echo "===== done ====="
+  poweroff -f
 fi
 
 if [ "$TEST" = dl ]; then

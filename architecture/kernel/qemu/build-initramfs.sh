@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# build-initramfs.sh: chhota busybox initramfs, jisme static cyclictest + hackbench + zl-dltest + zl-rtsetup hain.
+# build-initramfs.sh: chhota busybox initramfs, jisme static cyclictest + hackbench + zl-dltest + zl-rtsetup + zl-ring test/bench hain.
 # Output: $WORK/initramfs.cpio.gz
 set -euo pipefail
 
@@ -64,6 +64,11 @@ cp "$HERE"/test-services/*.toml "$ROOT/etc/zl/test-services/"   # zl.test=svc ke
 "${CC_PREFIX}gcc" -O2 -Wall -static "$HERE/../../init/zl-init/zl-init.c" -o "$ROOT/sbin/zl-init"
 "${CC_PREFIX}gcc" -O2 -Wall -static "$HERE/../../init/zl-ctl/zl-ctl.c" -o "$ROOT/usr/bin/zl-ctl"
 "${CC_PREFIX}strip" "$ROOT/sbin/zl-init" "$ROOT/usr/bin/zl-ctl"
+# zl-ring (architecture/ring/): correctness test aur latency bench
+RING="$HERE/../../ring"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -I"$RING/include" "$RING/tests/zl-ring-test.c" "$RING/src/zl_ring.c" -o "$ROOT/usr/bin/zl-ring-test"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -I"$RING/include" "$RING/bench/zl-ring-bench.c" "$RING/src/zl_ring.c" -o "$ROOT/usr/bin/zl-ring-bench"
+"${CC_PREFIX}strip" "$ROOT/usr/bin/zl-ring-test" "$ROOT/usr/bin/zl-ring-bench"
 
 ( cd "$ROOT" && find . -print0 | cpio --null -o -H newc --owner root:root 2>/dev/null ) | gzip -9 > "$WORK/initramfs.cpio.gz"
 ls -lh "$WORK/initramfs.cpio.gz"

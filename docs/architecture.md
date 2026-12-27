@@ -469,6 +469,8 @@ struct zl_ring_hdr {
 2. Pehle laptop pe do processes ke beech test karo (ye poori tarah portable hai), phir phone pe.
 3. Control socket server zl-hwd mein, client `libzl` mein.
 
+**Abhi tak (27 Dec):** step 1 ka pehla hissa ho gaya, design ke milestones M1-M3: [`libzl-ring`](../architecture/ring/README.md) (`zl_ring.h` + header-only `zl_ring_hot.h` + `src/zl_ring.c`): v2 header layout, sealed memfd (readers RO, naya RW mmap `EPERM`), attach pe saare checks, bina lock push/pop, overwrite aur DROP_NEWEST, peek, pop_latest, futex/spin/hybrid wait. 10 correctness tests PC aur QEMU arm64 dono pe pass; QEMU TCG mein 1 kHz spin p50 3.1 µs, futex p50 0.5 ms (emulator number) ([result](../architecture/kernel/qemu/results/2026-12-27-zl-ring.md)). Agla: control plane (M4).
+
 **Test:**
 
 - Producer ek core pe, reader doosre pe: `ts_ns` se `pop` tak ka latency histogram (p50, p99, max), 10 lakh samples.

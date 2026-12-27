@@ -76,7 +76,8 @@ Har phase ke aakhir mein ek gate hai, jo pass hue bina aage nahi badhna. Phase 0
 | `zl-init`: service "ready" ke baad budget + memory lock | ho gaya (QEMU TCG): 300 ms taiyaari wali service strict mode mein bachi (purane tareeke se turant marti), memory lock check, ready timeout | [result](architecture/kernel/qemu/results/2026-12-27-zl-init-ready.md) |
 | `zl-ctl`: zl-init ka control socket | ho gaya (QEMU TCG): `status`, `start`, `stop`, `restart`; stop ke baad restart nahi, bhare CPU pe `ERR`, socket sirf root | [result](architecture/kernel/qemu/results/2026-12-27-zl-ctl.md) |
 | `zl-init` watchdog | ho gaya (QEMU TCG): atki service 500 ms mein band, restart niyam laga; DL service ke saath bhi chala, galat kill 0 | [result](architecture/kernel/qemu/results/2026-12-27-zl-init-watchdog.md) |
-| zl-ring, `zl-ctl latency`, zl-hwd sim | design ho gaya, code baaki | [`docs/architecture.md`](docs/architecture.md) |
+| `libzl-ring` pehla hissa (shared memory ring, bina lock) | ho gaya (PC + QEMU arm64): 10/10 tests pass, 4 readers, overwrite/drop policies, futex/spin wait; QEMU TCG 1 kHz spin p50 3.1 µs (emulator number) | [result](architecture/kernel/qemu/results/2026-12-27-zl-ring.md) |
+| zl-ring control plane, `zl-ctl latency`, zl-hwd sim | design ho gaya, code baaki | [`docs/architecture.md`](docs/architecture.md) |
 
 QEMU TCG ke latency number emulator ke hain, kernel ke nahi: TCG se sirf ye pakka hota hai ki config aur boot line sahi kaam karti hai.
 
