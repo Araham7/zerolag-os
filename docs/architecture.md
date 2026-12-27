@@ -14,6 +14,8 @@ Paanch design rules jo har layer pe lagenge:
 4. **Har data pe timestamp:** sensor sample, touch event, audio buffer, display frame, sab pe ek hi monotonic clock ka nanosecond timestamp. Isse latency hamesha naapi ja sakti hai, aur PC tak sync bhi hota hai.
 5. **Zero copy, zero surprise:** data shared memory ring buffers mein chalta hai, hot path pe koi malloc, koi syscall-heavy copy, koi page fault nahi.
 
+Naam rakhne ke niyam (programs, libraries, C code, options, git, docs, version): [`naming.md`](naming.md). Seedhe, kaam batane wale naam.
+
 Layers neeche se upar: Boot chain, zl-kernel, board package aur drivers, zl-init, Hardware Tree (zl-hwd), zl-ring IPC, zl-compositor (display + input), media services (audio, sensors, camera, GPS), app model aur RT contracts, capability security, aur zl-link (PC tak low-latency data). Har layer ke section mein likha hai: wo kya karti hai, uska design aur interfaces, kaise banana hai, aur kya test karna hai.
 
 Ye doc architecture ka plan hai, final decision nahi. Jo cheezein abhi guess hain, unpe “guess” likha hai.

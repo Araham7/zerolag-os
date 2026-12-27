@@ -72,4 +72,5 @@ QEMU TCG ke latency number emulator ke hain, kernel ke nahi: TCG se sirf ye pakk
 
 ## Docs
 
+- [Naam rakhne ke niyam](docs/naming.md): programs, libraries, C code, options, git, docs aur version ke naam. Naam padh ke hi kaam samajh aaye.
 - [Poora architecture](docs/architecture.md): har layer ka design, interfaces, build steps aur tests, repo layout, roadmap gates, limits aur risks.
