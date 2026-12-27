@@ -26,6 +26,7 @@ flowchart LR
 | [`build-kernel.sh`](build-kernel.sh) | zl-kernel shallow clone, defconfig + fragment merge, har option check, `Image` build |
 | [`build-initramfs.sh`](build-initramfs.sh) | busybox 1.36.1, rt-tests 2.5 (cyclictest, hackbench), libnuma 2.0.18, aur apna `zl-dltest`, sab static arm64, phir `initramfs.cpio.gz` |
 | [`zl-dltest.c`](zl-dltest.c) | apna SCHED_DEADLINE test: periodic DL tasks (miss, lateness, overrun), admission, pin, CPU hog, aur `irq`: IRQ thread jaisa FIFO thread ki wake latency |
+| [`../../init/rtsetup/zl-rtsetup.c`](../../init/rtsetup/zl-rtsetup.c) | RT CPUs ka boot setup (zl-init ka hissa), initramfs mein `/usr/bin/zl-rtsetup` |
 | [`init`](init) | initramfs ka `/init`: RT check, cyclictest idle, phir cyclictest + hackbench load, phir poweroff. `zl.test=noise` pe osnoise + timerlat, `zl.test=dl` pe SCHED_DEADLINE test, `zl.test=part` pe har RT CPU ka alag cpuset partition aur DL test, `zl.test=irq` pe FIFO IRQ thread + DL task ek CPU pe |
 | [`run-qemu.sh`](run-qemu.sh) | `qemu-system-aarch64 -M virt`, arm64 host pe KVM, warna TCG; log `qemu-boot.log` mein. `ZL_ISOL` se RT cores ki boot line |
 | [`results/`](results/) | har run ka result, ek file ek din/badlaav ke liye |
@@ -62,6 +63,7 @@ Kaam ke variables (sab optional):
 - `ZL_TEST=part`: har RT CPU ka apna cpuset partition, per-CPU DL test (neeche dekho). `ZL_PART=isolated` se partition type badlo (default `root`)
 - `ZL_PART=root` ke saath `ZL_TEST=noise`: noise test se pehle har RT CPU ka partition banta hai, aur load `taskset` ke bina chalta hai (cpuset use RT CPUs se door rakhe)
 - `ZL_TEST=irq`: audio IRQ thread jaisa FIFO thread aur DL tasks ek RT CPU pe (neeche dekho)
+- `EXTRA="zl.rtsetup=1"`: `root` partition + housekeeping fix shell ki jagah asli program [`zl-rtsetup`](../../init/rtsetup/README.md) se (part, noise, irq test). [result](results/2026-12-27-zl-rtsetup.md)
 - `EXTRA="zl.hkfix=1"`: partition ke baad unbound workqueue, unbound kernel threads aur IRQs housekeeping CPUs pe (noise aur part test)
 - `EXTRA="..."`: kernel cmdline mein aur cheezein
 
@@ -126,17 +128,17 @@ Result: [`results/2026-12-27-sched-deadline.md`](results/2026-12-27-sched-deadli
 
 ## Har RT CPU ka alag DL hisaab (`zl.test=part`)
 
-`zl.test=dl` mein CPU 2-3 ek root domain the, to DL task ek CPU pe pin nahi hota tha. Ab boot ke baad `/init` har RT CPU ka cgroup v2 cpuset partition banata hai (`zl-rt2`: CPU 2, `zl-rt3`: CPU 3, `cpuset.cpus.partition = root`). Har partition ka apna root domain, to apna DL hisaab.
+`zl.test=dl` mein CPU 2-3 ek root domain the, to DL task ek CPU pe pin nahi hota tha. Ab boot ke baad `/init` har RT CPU ka cgroup v2 cpuset partition banata hai (`zl.rt2`: CPU 2, `zl.rt3`: CPU 3, `cpuset.cpus.partition = root`). Har partition ka apna root domain, to apna DL hisaab.
 
 ```mermaid
 flowchart LR
     subgraph HK["root cgroup: CPU 0-1"]
         I["/init, normal kaam"]
     end
-    subgraph P2["zl-rt2: CPU 2 (root partition)"]
+    subgraph P2["zl.rt2: CPU 2 (root partition)"]
         A2["audio1 + touch DL<br/>max ~0.95"]
     end
-    subgraph P3["zl-rt3: CPU 3 (root partition)"]
+    subgraph P3["zl.rt3: CPU 3 (root partition)"]
         A3["audio1 + touch DL<br/>max ~0.95"]
     end
 ```

@@ -18,6 +18,8 @@
 #                                  noise test mein bhi diya to pehle har RT CPU ka partition banta hai
 #   zl.test=irq                 -> audio IRQ thread jaisa SCHED_FIFO thread aur DL tasks ek hi RT CPU pe:
 #                                  FIFO thread kitna late jaagta hai (akela / lambe DL / chhote DL / doosra CPU)
+#   zl.rtsetup=1                -> partition aur hkfix shell ki jagah asli program zl-rtsetup se
+#                                  (architecture/init/rtsetup/), sirf root partition ke liye
 #   zl.hkfix=1                  -> partition ke baad unbound kernel threads aur workqueue ko
 #                                  housekeeping CPUs pe bhejo (noise aur part test)
 mount -t proc proc /proc
@@ -28,7 +30,7 @@ mkdir -p /dev/shm && mount -t tmpfs shm /dev/shm   # cyclictest ko shm_open chah
 mount -t debugfs none /sys/kernel/debug 2>/dev/null
 mount -t tracefs none /sys/kernel/tracing 2>/dev/null
 
-TEST=baseline; DUR=30; CPUS=; HK=; PART=; HKFIX=0
+TEST=baseline; DUR=30; CPUS=; HK=; PART=; HKFIX=0; RTSETUP=0
 DLSPEC=audio1:2000:10000:10000:1500,audio2:2000:10000:10000:1500,touch:300:1000:1000:200
 for a in $(cat /proc/cmdline); do
   case "$a" in
@@ -39,6 +41,7 @@ for a in $(cat /proc/cmdline); do
     zl.dlspec=*) DLSPEC="${a#zl.dlspec=}";;
     zl.part=*) PART="${a#zl.part=}";;
     zl.hkfix=*) HKFIX="${a#zl.hkfix=}";;
+    zl.rtsetup=*) RTSETUP="${a#zl.rtsetup=}";;
   esac
 done
 # /init khud housekeeping CPUs pe chalta hai (isolcpus wale CPU uske mask mein nahi hote),
@@ -95,15 +98,15 @@ hk_default() {
 
 # ---- cpuset partition helpers (part aur noise test) ----
 CG=/sys/fs/cgroup
-# har RT CPU ka apna cgroup v2 cpuset partition: zl-rt<N>, cpuset.cpus = N, partition = $1
+# har RT CPU ka apna cgroup v2 cpuset partition: zl.rt<N>, cpuset.cpus = N, partition = $1
 part_make() {
   mkdir -p $CG && mount -t cgroup2 none $CG 2>/dev/null
   echo +cpuset > $CG/cgroup.subtree_control
   for c in $(cpulist "$CPUS"); do
-    mkdir -p $CG/zl-rt$c
-    echo $c > $CG/zl-rt$c/cpuset.cpus
-    echo $1 > $CG/zl-rt$c/cpuset.cpus.partition 2>/dev/null || echo "!! zl-rt$c: partition likhna mana"
-    echo "zl-rt$c: cpus=$(cat $CG/zl-rt$c/cpuset.cpus.effective) partition=$(cat $CG/zl-rt$c/cpuset.cpus.partition)"
+    mkdir -p $CG/zl.rt$c
+    echo $c > $CG/zl.rt$c/cpuset.cpus
+    echo $1 > $CG/zl.rt$c/cpuset.cpus.partition 2>/dev/null || echo "!! zl.rt$c: partition likhna mana"
+    echo "zl.rt$c: cpus=$(cat $CG/zl.rt$c/cpuset.cpus.effective) partition=$(cat $CG/zl.rt$c/cpuset.cpus.partition)"
   done
   echo "root cgroup: cpus.effective=$(cat $CG/cpuset.cpus.effective) cpus.isolated=$(cat $CG/cpuset.cpus.isolated 2>/dev/null)"
 }
@@ -122,6 +125,19 @@ kt_report() {
   echo "unbound kernel threads jo RT CPUs ($CPUS) pe ja sakte: $n"
   [ $n = 0 ] || echo "  $(echo $names | tr ' ' '\n' | sed 's/[0-9]*(/(/' | sort | uniq -c | tr '\n' ' ' | tr -s ' ')"
   echo "unbound workqueue cpumask: $(cat /sys/devices/virtual/workqueue/cpumask 2>/dev/null)"
+}
+# RT setup: zl.rtsetup=1 + root partition pe asli program, warna shell wala tareeka
+rt_setup() {
+  if [ "$RTSETUP" = 1 ] && [ "$1" = root ]; then
+    zl-rtsetup --rt "$CPUS" --hk "$HK"; echo "zl-rtsetup exit: $?"
+  else
+    part_make $1
+    [ "$HKFIX" = 1 ] && hk_fix
+  fi
+}
+rt_undo() {
+  if [ "$RTSETUP" = 1 ] && [ "$PART" = root ]; then zl-rtsetup --rt "$CPUS" --hk "$HK" --undo >/dev/null
+  else for c in $(cpulist "$CPUS"); do echo member > $CG/zl.rt$c/cpuset.cpus.partition; rmdir $CG/zl.rt$c; done; fi
 }
 # incg CGROUP cmd...: process ko pehle us cgroup mein daalo, phir cmd chalao
 incg() { cg="$CG/$1"; shift; sh -c 'echo $$ > "$0/cgroup.procs" && exec "$@"' "$cg" "$@"; }
@@ -199,41 +215,40 @@ if [ "$TEST" = part ]; then
   echo; echo "===== [0/6] DL hisaab partition se pehle ====="
   dlbw
   echo; echo "===== [1/6] partition banana ====="
-  part_make $PART
-  [ "$HKFIX" = 1 ] && hk_fix
+  rt_setup $PART
   kt_report
   echo "DL hisaab partition ke baad:"; dlbw
 
   echo; echo "===== [2/6] admission har CPU pe alag: 2 ms / 10 ms tasks ====="
-  for c in $RTL; do echo "-- CPU $c (zl-rt$c)"; incg zl-rt$c zl-dltest admit $c 2000 10000; done
+  for c in $RTL; do echo "-- CPU $c (zl.rt$c)"; incg zl.rt$c zl-dltest admit $c 2000 10000; done
 
   echo; echo "===== [3/6] CPU $A pe 4 task chal rahe, tab CPU $A aur $B pe admission ====="
-  incg zl-rt$A zl-dltest run $((DUR/2+5)) $A h1:2000:10000:10000:100 h2:2000:10000:10000:100 \
+  incg zl.rt$A zl-dltest run $((DUR/2+5)) $A h1:2000:10000:10000:100 h2:2000:10000:10000:100 \
     h3:2000:10000:10000:100 h4:2000:10000:10000:100 > /tmp/hold.txt 2>&1 &
   HOLD=$!; sleep 3
   echo "DL hisaab (CPU $A pe 4 x 0.2 chal rahe):"; dlbw
-  echo "-- CPU $A (bhara hua)"; incg zl-rt$A zl-dltest admit $A 2000 10000
-  echo "-- CPU $B (khaali)";   incg zl-rt$B zl-dltest admit $B 2000 10000
+  echo "-- CPU $A (bhara hua)"; incg zl.rt$A zl-dltest admit $A 2000 10000
+  echo "-- CPU $B (khaali)";   incg zl.rt$B zl-dltest admit $B 2000 10000
   wait $HOLD; echo "-- CPU $A ke 4 task:"; grep -E '^h[0-9]|RESULT' /tmp/hold.txt
 
   echo; echo "===== [4/6] ek CPU pe pin (CPU $A, root domain bhi sirf $A) ====="
-  incg zl-rt$A zl-dltest pin $A $A
+  incg zl.rt$A zl-dltest pin $A $A
 
   echo; echo "===== [5/6] dono CPU pe tasks saath, ${DUR}s: CPU $A aur $B idle ====="
-  for c in $A $B; do incg zl-rt$c zl-dltest run $DUR $c $SPECS > /tmp/run$c.txt 2>&1 & done
+  for c in $A $B; do incg zl.rt$c zl-dltest run $DUR $c $SPECS > /tmp/run$c.txt 2>&1 & done
   wait
   for c in $A $B; do echo "-- CPU $c"; cat /tmp/run$c.txt; done
 
   echo; echo "===== [6/6] CPU $A pe shor (CFS hog + budget se zyada maangne wala DL task), CPU $B pe wahi tasks, ${DUR}s ====="
-  incg zl-rt$A setsid zl-dltest hog $A & HOG=$!
-  incg zl-rt$A zl-dltest run $DUR $A over:1000:10000:10000:1500 > /tmp/run$A.txt 2>&1 & OVER=$!
-  incg zl-rt$B zl-dltest run $DUR $B $SPECS > /tmp/run$B.txt 2>&1
+  incg zl.rt$A setsid zl-dltest hog $A & HOG=$!
+  incg zl.rt$A zl-dltest run $DUR $A over:1000:10000:10000:1500 > /tmp/run$A.txt 2>&1 & OVER=$!
+  incg zl.rt$B zl-dltest run $DUR $B $SPECS > /tmp/run$B.txt 2>&1
   wait $OVER 2>/dev/null
   kill -9 $HOG 2>/dev/null; pkill -9 -f 'zl-dltest hog' 2>/dev/null; wait $HOG 2>/dev/null
   for c in $A $B; do echo "-- CPU $c"; cat /tmp/run$c.txt; done
 
   echo; echo "===== partition hatana: DL hisaab wapas pehle jaisa? ====="
-  for c in $RTL; do echo member > $CG/zl-rt$c/cpuset.cpus.partition; rmdir $CG/zl-rt$c; done
+  rt_undo
   dlbw
   echo; echo "kernel WARN/BUG: $(dmesg | grep -cE 'WARNING:|BUG:|lockup')"
   dmesg | grep -E 'WARNING:|BUG:' | head -5
@@ -251,8 +266,7 @@ if [ "$TEST" = irq ]; then
   RTL=$(cpulist "$CPUS" | tr '\n' ' ')
   A=$(echo $RTL | cut -d' ' -f1); B=$(echo $RTL | cut -d' ' -f2)
   echo; echo "===== [0/5] har RT CPU ka $PART partition ====="
-  part_make $PART
-  [ "$HKFIX" = 1 ] && hk_fix
+  rt_setup $PART
   kt_report
   IRQ="1000 50"     # 1 ms period (48 kHz pe 48 frame), FIFO 50 (kernel IRQ thread ki default priority)
   LONG="l1:2000:10000:10000:1900 l2:2000:10000:10000:1900"     # 2 x 0.2 bw, ek baar mein ~2 ms CPU
@@ -261,9 +275,9 @@ if [ "$TEST" = irq ]; then
     t="$1"; ic=$2; dc=$3; shift 3
     echo; echo "===== $t ====="
     if [ -n "$dc" ]; then
-      incg zl-rt$dc zl-dltest run $((DUR+2)) $dc "$@" > /tmp/dl.txt 2>&1 & D=$!; sleep 1
+      incg zl.rt$dc zl-dltest run $((DUR+2)) $dc "$@" > /tmp/dl.txt 2>&1 & D=$!; sleep 1
     fi
-    incg zl-rt$ic zl-dltest irq $DUR $ic $IRQ
+    incg zl.rt$ic zl-dltest irq $DUR $ic $IRQ
     if [ -n "$dc" ]; then wait $D; echo "-- DL tasks (CPU $dc):"; grep -E '^[ls][0-9] |RESULT|^!!' /tmp/dl.txt; fi
   }
   irq_with "[1/5] IRQ thread akela, CPU $A, ${DUR}s" $A ""
@@ -271,8 +285,8 @@ if [ "$TEST" = irq ]; then
   irq_with "[3/5] IRQ thread + chhote DL tukde (0.5 ms / 2.5 ms, wahi bandwidth) CPU $A pe, ${DUR}s" $A $A $SHORT
   irq_with "[4/5] IRQ thread CPU $B pe, lambe DL CPU $A pe (alag CPU), ${DUR}s" $B $A $LONG
   echo; echo "===== [5/5] IRQ thread + lambe DL, IRQ thread ko DL bana ke (0.2 ms / 1 ms), CPU $A ====="
-  incg zl-rt$A zl-dltest run $((DUR+2)) $A $LONG > /tmp/dl.txt 2>&1 & D=$!; sleep 1
-  incg zl-rt$A zl-dltest run $DUR $A irqdl:200:1000:1000:20
+  incg zl.rt$A zl-dltest run $((DUR+2)) $A $LONG > /tmp/dl.txt 2>&1 & D=$!; sleep 1
+  incg zl.rt$A zl-dltest run $DUR $A irqdl:200:1000:1000:20
   wait $D; echo "-- DL tasks (CPU $A):"; grep -E '^l[0-9] |RESULT' /tmp/dl.txt
   echo; echo "kernel WARN/BUG: $(dmesg | grep -cE 'WARNING:|BUG:|lockup')"
   echo; echo "===== done ====="
@@ -288,8 +302,7 @@ if [ "$TEST" = noise ]; then
     # Partition mode: RT CPUs ka alagaav boot line ke "domain" se nahi, cpuset se.
     # Load ko taskset se nahi baandha: cpuset khud user tasks ko RT CPUs se door rakhe, ye bhi test.
     echo; echo "===== [0/4] har RT CPU ka $PART partition ====="
-    part_make $PART
-    [ "$HKFIX" = 1 ] && hk_fix
+    rt_setup $PART
     kt_report
     LOADCPUS=
   fi

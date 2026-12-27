@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# build-initramfs.sh: chhota busybox initramfs, jisme static cyclictest + hackbench + zl-dltest hain.
+# build-initramfs.sh: chhota busybox initramfs, jisme static cyclictest + hackbench + zl-dltest + zl-rtsetup hain.
 # Output: $WORK/initramfs.cpio.gz
 set -euo pipefail
 
@@ -55,7 +55,8 @@ mkdir -p "$ROOT"/{proc,sys,dev,tmp,root,usr/bin}
 cp "rt-tests-$RT_VER/cyclictest" "rt-tests-$RT_VER/hackbench" "$ROOT/usr/bin/"
 # apna SCHED_DEADLINE test (zl.test=dl)
 "${CC_PREFIX}gcc" -O2 -Wall -static -pthread "$HERE/zl-dltest.c" -o "$ROOT/usr/bin/zl-dltest"
-"${CC_PREFIX}strip" "$ROOT/usr/bin/cyclictest" "$ROOT/usr/bin/hackbench" "$ROOT/usr/bin/zl-dltest"
+"${CC_PREFIX}gcc" -O2 -Wall -static "$HERE/../../init/rtsetup/zl-rtsetup.c" -o "$ROOT/usr/bin/zl-rtsetup"
+"${CC_PREFIX}strip" "$ROOT/usr/bin/cyclictest" "$ROOT/usr/bin/hackbench" "$ROOT/usr/bin/zl-dltest" "$ROOT/usr/bin/zl-rtsetup"
 install -m 755 "$HERE/init" "$ROOT/init"
 
 ( cd "$ROOT" && find . -print0 | cpio --null -o -H newc --owner root:root 2>/dev/null ) | gzip -9 > "$WORK/initramfs.cpio.gz"

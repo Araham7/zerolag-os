@@ -5,6 +5,7 @@ systemd ki jagah tumhara PID 1, C mein. Kaam: mounts, cgroup v2 partitions (`zl.
 **Andar ke folders:**
 
 - [`cgroups/`](cgroups/)
+- [`rtsetup/`](rtsetup/README.md): `zl-rtsetup`, RT CPUs ka boot setup (ban gaya, QEMU mein test)
 - [`manifests/`](manifests/)
 - [`zlctl/`](zlctl/)
 
