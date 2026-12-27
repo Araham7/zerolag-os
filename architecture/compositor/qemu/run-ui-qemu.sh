@@ -2,6 +2,7 @@
 # run-ui-qemu.sh: zl-kernel + initramfs-ui ko QEMU mein virtio-gpu screen ke saath chalao.
 # ZL_SHOT=out.png ho to aakhri frame ka screenshot (QEMU monitor ka screendump) bhi leta hai.
 # ZL_INPUT=touch (default) | tablet | mouse | none: QEMU mein kaunsa input device lagana.
+# ZL_MARGIN_US=5000: frame scheduler vblank se kitna pehle jaage (0 = band). ZL_RT_PRIO=80 ZL_CPU=1: SCHED_FIFO + CPU pin.
 # ZL_INPUT_TEST=1: send-input.py se nakli touch/mouse bhejo aur latency naapo.
 # Laptop pe khud dekhna ho:  ZL_VIEW=1 ./run-ui-qemu.sh  (QEMU ki window khulegi, mouse se chalao)
 set -euo pipefail
@@ -11,6 +12,7 @@ INITRD="${INITRD:-$WORK/initramfs-ui.cpio.gz}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ZL_FRAMES="${ZL_FRAMES:-300}"; ZL_HOLD="${ZL_HOLD:-0}"
 ZL_SHOT="${ZL_SHOT:-}"; ZL_VIEW="${ZL_VIEW:-0}"
+ZL_MARGIN_US="${ZL_MARGIN_US:-5000}"; ZL_RT_PRIO="${ZL_RT_PRIO:-0}"; ZL_CPU="${ZL_CPU:--1}"
 ZL_INPUT="${ZL_INPUT:-touch}"; ZL_INPUT_TEST="${ZL_INPUT_TEST:-0}"
 [ -n "$ZL_SHOT" ] && [ "$ZL_HOLD" = 0 ] && ZL_HOLD=6
 MON="$WORK/qemu-ui.mon"; QMP="$WORK/qemu-ui.qmp"
@@ -44,7 +46,7 @@ fi
 
 qemu-system-aarch64 -M virt "${ACCEL[@]}" -smp 2 -m 1024 \
   -kernel "$IMAGE" -initrd "$INITRD" \
-  -append "console=ttyAMA0 zl.frames=$ZL_FRAMES zl.hold=$ZL_HOLD" \
+  -append "console=ttyAMA0 zl.frames=$ZL_FRAMES zl.hold=$ZL_HOLD zl.margin_us=$ZL_MARGIN_US zl.rt_prio=$ZL_RT_PRIO zl.cpu=$ZL_CPU" \
   -device virtio-gpu-pci "${INPUT_DEV[@]}" "${DISPLAY_OPT[@]}" \
   -serial stdio -monitor "unix:$MON,server,nowait" -qmp "unix:$QMP,server,nowait" -no-reboot 2>&1 | tee "$WORK/qemu-ui.log"
 wait

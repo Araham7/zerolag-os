@@ -38,14 +38,14 @@ flowchart TB
 |---|---|---|
 | v0: DRM/KMS atomic, double buffer, har frame ka flip time (bina libdrm) | ho gaya (QEMU TCG): 300/300 flip, 0 missed vblank | [`src/`](src/), [result](qemu/results/2026-12-27-first-window.md) |
 | Touch/mouse (evdev) screen tak, touch se flip time | ho gaya (QEMU TCG): touch aur tablet dono, 600/600 flip, touch->flip p50 ~20 ms (1.5 frame) | [`src/input.c`](src/input.c), [result](qemu/results/2026-12-27-touch-input.md) |
-| Frame scheduler: input deadline se theek pehle padhna, latency kam | baaki (agla kadam) | [`frame-scheduler/`](frame-scheduler/) |
-| `zl-display` protocol, apps ke surfaces | baaki | [`protocol/`](protocol/) |
+| Frame scheduler (vblank - margin pe jaagna) + damage tracking + SCHED_FIFO/CPU pin | ho gaya (QEMU TCG): render 12 se 1 ms, touch->flip max 25.7 se 17.8 ms, 0 deadline miss (margin 5 ms) | [`src/frame-scheduler.c`](src/frame-scheduler.c), [result](qemu/results/2026-12-27-frame-scheduler.md) |
+| `zl-display` protocol: apps apna buffer compositor ko dein | baaki (agla kadam) | [`protocol/`](protocol/) |
 | zl-ui toolkit | baaki | |
 | LVGL backend, Wayland bridge (Qt/Flutter) | baaki | |
 
 ## Folders
 
-- [`src/`](src/): zl-compositor ka code. `kms.c` (DRM/KMS), `input.c` (evdev touch/mouse), `zl-compositor.c` (draw loop + latency). `make` se static arm64 binary.
+- [`src/`](src/): zl-compositor ka code. `kms.c` (DRM/KMS), `input.c` (evdev touch/mouse), `frame-scheduler.c` (kab frame banana), `zl-compositor.c` (draw loop, damage tracking, latency). `make` se static arm64 binary.
 - [`qemu/`](qemu/README.md): QEMU mein virtio-gpu screen ke saath test.
 - [`frame-scheduler/`](frame-scheduler/)
 - [`input/`](input/)

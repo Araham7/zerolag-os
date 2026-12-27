@@ -5,8 +5,8 @@ CC     := $(CROSS_COMPILE)gcc
 CFLAGS ?= -O2 -Wall -Wextra -Werror -std=c11
 LDFLAGS ?= -static
 
-zl-compositor: zl-compositor.c kms.c kms.h input.c input.h
-	$(CC) $(CFLAGS) zl-compositor.c kms.c input.c -o $@ $(LDFLAGS)
+zl-compositor: zl-compositor.c kms.c kms.h input.c input.h frame-scheduler.c frame-scheduler.h
+	$(CC) $(CFLAGS) zl-compositor.c kms.c input.c frame-scheduler.c -o $@ $(LDFLAGS)
 
 clean:
 	rm -f zl-compositor

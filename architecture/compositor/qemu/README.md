@@ -8,7 +8,7 @@ Laptop pe phone ki screen ki jagah QEMU ka `virtio-gpu` chalta hai. GPU nahi cha
 - `build-ui-kernel.sh`: kernel ka apna `build-kernel.sh` hi chalata hai, `zl-base.config` + `compositor.config` ke saath, alag folder `~/zl-work/build-arm64-ui` mein.
 - `build-ui-initramfs.sh`: busybox + `zl-compositor` ka chhota initramfs (`~/zl-work/initramfs-ui.cpio.gz`).
 - `init`: sirf is test ka PID 1 (zl-init nahi). Compositor chala ke band.
-- `run-ui-qemu.sh`: QEMU chalata hai. Settings: `ZL_FRAMES` (kitne frame, default 300), `ZL_HOLD` (aakhri frame kitne second rahe), `ZL_INPUT=touch|tablet|mouse|none` (QEMU ka input device, default touch), `ZL_INPUT_TEST=1` (nakli touch bhej ke latency naapo), `ZL_SHOT=file.png` (aakhri frame ka screenshot), `ZL_VIEW=1` (QEMU ki window khulti hai).
+- `run-ui-qemu.sh`: QEMU chalata hai. Settings: `ZL_FRAMES` (kitne frame, default 300), `ZL_HOLD` (aakhri frame kitne second rahe), `ZL_INPUT=touch|tablet|mouse|none` (QEMU ka input device, default touch), `ZL_MARGIN_US` (frame scheduler vblank se kitna pehle jaage, default 5000; 0 = band), `ZL_RT_PRIO` + `ZL_CPU` (SCHED_FIFO priority aur CPU pin), `ZL_INPUT_TEST=1` (nakli touch bhej ke latency naapo), `ZL_SHOT=file.png` (aakhri frame ka screenshot), `ZL_VIEW=1` (QEMU ki window khulti hai).
 - `send-input.py`: QEMU ke QMP socket se nakli touch ya tablet events (gol raasta, 100 baar/second).
 - `results/`: test ke nateeje.
 

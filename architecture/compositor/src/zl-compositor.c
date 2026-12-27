@@ -1,16 +1,24 @@
-/* zl-compositor v0.2: screen pe background + ek window, double buffer, har frame ka flip time,
- * aur mouse/touch (evdev) jahan ho wahan ek dot. Har input ka "touch se flip" time naapta hai.
+/* zl-compositor v0.3: screen pe background + ek window, double buffer, har frame ka flip time,
+ * mouse/touch (evdev) jahan ho wahan ek dot, aur frame scheduler: vblank se "margin" pehle
+ * jaag ke sabse taaza input padhna. Har input ka "touch se flip" time naapta hai.
  *
- * Abhi ye Layer 6 ke step 2 aur 3 hain (docs/architecture.md): apps aur protocol baad mein.
+ * Abhi ye Layer 6 ke step 2, 3 aur frame scheduler hain (docs/architecture.md): apps aur protocol baad mein.
  * Chalana:  zl-compositor [--frames N] [--hold SEC] [--card /dev/dri/card0] [--no-input]
+ *                         [--margin-us US] [--rt-prio P] [--cpu N]
+ *   --margin-us: vblank se kitna pehle frame banana (default 5000; 0 = flip ke turant baad, purana tareeka)
+ *   --rt-prio:   SCHED_FIFO priority (1-99), 0 = normal scheduling (default)
+ *   --cpu:       is CPU pe pin karo (jaise RT core)
  * Output: har 60 frame pe ek line, aakhir mein flip summary + "ZL-COMP-OK",
  *         aur input aaya ho to latency summary + "ZL-INPUT-OK".
  */
 #define _GNU_SOURCE
+#include "frame-scheduler.h"
 #include "input.h"
 #include "kms.h"
 
+#include <sched.h>
 #include <stdio.h>
+#include <sys/mman.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -44,18 +52,53 @@ static void circle(struct zl_buf *b, uint32_t w, uint32_t h, int cx, int cy, int
 }
 
 #define TRAIL 32
+
+/* Damage tracking: poori screen har frame dobara nahi banti. Ek "base" tasveer
+ * (background + window) ek baar banti hai; har buffer ke liye yaad rakhte hain ki
+ * pichhli baar usme kahan kya banaya tha, aur agli baar sirf wahi hisse base se
+ * wapas copy karte hain. Isse frame banane ka time poori screen se ghat ke kuch
+ * chhote dabbon jitna reh jata hai. */
+struct zl_rect { int x, y, w, h; };
+#define MAX_DAMAGE (TRAIL + 4)
+static struct zl_rect damage[ZL_NBUF][MAX_DAMAGE];
+static int ndamage[ZL_NBUF];
 static int trail_x[TRAIL], trail_y[TRAIL], trail_n, trail_i;
+
+static void mark(int bi, int x, int y, int w, int h)
+{
+	if (ndamage[bi] < MAX_DAMAGE) damage[bi][ndamage[bi]++] = (struct zl_rect){ x, y, w, h };
+}
+
+/* Buffer bi ke pichhle damage hisse base se wapas copy karo. */
+static void restore(struct zl_kms *k, int bi, const struct zl_buf *base)
+{
+	struct zl_buf *b = &k->buf[bi];
+	for (int r = 0; r < ndamage[bi]; r++) {
+		struct zl_rect d = damage[bi][r];
+		if (d.x < 0) { d.w += d.x; d.x = 0; }
+		if (d.y < 0) { d.h += d.y; d.y = 0; }
+		if (d.x + d.w > (int)k->w) d.w = (int)k->w - d.x;
+		if (d.y + d.h > (int)k->h) d.h = (int)k->h - d.y;
+		for (int j = 0; j < d.h; j++)
+			memcpy(b->px + (uint64_t)(d.y + j) * (b->pitch / 4) + d.x,
+			       base->px + (uint64_t)(d.y + j) * (base->pitch / 4) + d.x, (size_t)d.w * 4);
+	}
+	ndamage[bi] = 0;
+}
 
 /* Pointer: pichhli jagahon ki halki lakeer, aur abhi wali jagah pe bada dot
  * (dabaya hua = laal, sirf hover = narangi). */
-static void draw_pointer(struct zl_kms *k, struct zl_buf *b, const struct zl_pointer *p)
+static void draw_pointer(struct zl_kms *k, int bi, const struct zl_pointer *p)
 {
+	struct zl_buf *b = &k->buf[bi];
 	for (int i = 0; i < trail_n; i++) {
 		int j = (trail_i - 1 - i + TRAIL) % TRAIL;
 		circle(b, k->w, k->h, trail_x[j], trail_y[j], 5, 0x00a0aec0);
+		mark(bi, trail_x[j] - 5, trail_y[j] - 5, 11, 11);
 	}
 	circle(b, k->w, k->h, p->x, p->y, 16, 0x00ffffff);
 	circle(b, k->w, k->h, p->x, p->y, 13, p->down ? 0x00e53e3e : 0x00ed8936);
+	mark(bi, p->x - 16, p->y - 16, 33, 33);
 }
 
 static int cmp_u64(const void *a, const void *b)
@@ -64,9 +107,8 @@ static int cmp_u64(const void *a, const void *b)
 	return x < y ? -1 : x > y;
 }
 
-/* Ek frame: gehra neela background, beech mein ek window (title bar + body),
- * aur body mein ek patti jo har frame thodi aage badhti hai (taaki dikhe ki frames chal rahe hain). */
-static void draw(struct zl_kms *k, struct zl_buf *b, unsigned frame)
+/* Base tasveer (ek hi baar): gehra neela background, beech mein ek window (title bar + body). */
+static void draw_scene(struct zl_kms *k, struct zl_buf *b)
 {
 	uint32_t w = k->w, h = k->h, stride = b->pitch / 4;
 	for (uint32_t y = 0; y < h; y++) {                 /* upar se neeche halka gradient */
@@ -81,6 +123,15 @@ static void draw(struct zl_kms *k, struct zl_buf *b, unsigned frame)
 	fill(b, w, h, wx, wy, ww, wh, 0x00eef1f5);           /* window body */
 	fill(b, w, h, wx, wy, ww, 36, 0x002b6cb0);           /* title bar */
 	fill(b, w, h, wx + ww - 28, wy + 10, 16, 16, 0x00e53e3e);   /* close button */
+}
+
+/* Body mein ek patti jo har frame thodi aage badhti hai (taaki dikhe ki frames chal rahe hain).
+ * Poori track har baar dobara banti hai, isliye iska damage alag se yaad nahi rakhna padta. */
+static void draw_bar(struct zl_kms *k, struct zl_buf *b, unsigned frame)
+{
+	uint32_t w = k->w, h = k->h;
+	int ww = (int)w * 3 / 5, wh = (int)h * 3 / 5;
+	int wx = ((int)w - ww) / 2, wy = ((int)h - wh) / 2;
 	int bar = 40, track = ww - 40 - bar;
 	int pos = (int)(frame * 4 % (unsigned)(2 * track));
 	if (pos > track) pos = 2 * track - pos;
@@ -90,13 +141,33 @@ static void draw(struct zl_kms *k, struct zl_buf *b, unsigned frame)
 
 int main(int argc, char **argv)
 {
-	unsigned frames = 300; int hold = 0, use_input = 1; const char *card = NULL;
+	unsigned frames = 300; int hold = 0, use_input = 1, rt_prio = 0, cpu = -1; const char *card = NULL;
+	long margin_us = 5000;
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = (unsigned)atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--hold") && i + 1 < argc) hold = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--card") && i + 1 < argc) card = argv[++i];
 		else if (!strcmp(argv[i], "--no-input")) use_input = 0;
-		else { fprintf(stderr, "use: %s [--frames N] [--hold SEC] [--card PATH] [--no-input]\n", argv[0]); return 2; }
+		else if (!strcmp(argv[i], "--margin-us") && i + 1 < argc) margin_us = atol(argv[++i]);
+		else if (!strcmp(argv[i], "--rt-prio") && i + 1 < argc) rt_prio = atoi(argv[++i]);
+		else if (!strcmp(argv[i], "--cpu") && i + 1 < argc) cpu = atoi(argv[++i]);
+		else {
+			fprintf(stderr, "use: %s [--frames N] [--hold SEC] [--card PATH] [--no-input] "
+			                "[--margin-us US] [--rt-prio P] [--cpu N]\n", argv[0]);
+			return 2;
+		}
+	}
+	if (margin_us < 0) margin_us = 0;
+
+	/* RT: CPU pin, SCHED_FIFO, aur saari memory lock (hot path pe page fault nahi). */
+	if (cpu >= 0) {
+		cpu_set_t set; CPU_ZERO(&set); CPU_SET(cpu, &set);
+		if (sched_setaffinity(0, sizeof set, &set)) perror("zl-compositor: CPU pin");
+	}
+	if (rt_prio > 0) {
+		struct sched_param sp = { .sched_priority = rt_prio };
+		if (sched_setscheduler(0, SCHED_FIFO, &sp)) perror("zl-compositor: SCHED_FIFO");
+		if (mlockall(MCL_CURRENT | MCL_FUTURE)) perror("zl-compositor: mlockall");
 	}
 
 	struct zl_kms k;
@@ -111,15 +182,30 @@ int main(int argc, char **argv)
 	unsigned nlat = 0;
 	if (!lat) { zl_kms_close(&k); return 1; }
 
-	draw(&k, &k.buf[0], 0);
+	/* Base tasveer ek baar banao aur dono buffers mein copy karo. */
+	struct zl_buf base = { .pitch = k.w * 4 };
+	base.px = malloc((size_t)base.pitch * k.h);
+	if (!base.px) { zl_kms_close(&k); return 1; }
+	draw_scene(&k, &base);
+	for (int bi = 0; bi < ZL_NBUF; bi++)
+		for (uint32_t y = 0; y < k.h; y++)
+			memcpy(k.buf[bi].px + (uint64_t)y * (k.buf[bi].pitch / 4), base.px + (uint64_t)y * k.w, (size_t)k.w * 4);
+	draw_bar(&k, &k.buf[0], 0);
 	if (zl_kms_modeset(&k, 0)) { zl_kms_close(&k); return 1; }
 
 	uint64_t period = k.refresh_mhz ? 1000000000000ull / k.refresh_mhz : 16666667ull;
+	struct zl_frame_sched fs;
+	zl_frame_sched_init(&fs, period, (uint64_t)margin_us * 1000ull);
+	printf("frame-scheduler: margin %.3f ms%s, rt-prio %d, cpu %d\n", fs.margin_ns / 1e6,
+	       fs.margin_ns ? "" : " (band: flip ke turant baad frame)", rt_prio, cpu);
+	unsigned deadline_miss = 0; uint64_t max_render = 0;
 	uint64_t prev = 0, first = 0, sum = 0, maxd = 0, mind = ~0ull; unsigned missed = 0, n = 0;
 	int back = 1;
 	for (unsigned f = 1; f <= frames; f++) {
 		/* Frame banane se theek pehle jo input aaya hai wo padho (abhi frame scheduler
 		 * nahi hai: ye "vblank ke turant baad padho" wala sabse seedha tareeka hai). */
+		zl_frame_sched_wait(&fs);                    /* vblank - margin tak so jao */
+		uint64_t t0 = zl_now_ns();
 		uint64_t in_ts = 0;
 		if (in.ndev) {
 			zl_input_read(&in);
@@ -129,11 +215,17 @@ int main(int argc, char **argv)
 				trail_i = (trail_i + 1) % TRAIL; if (trail_n < TRAIL) trail_n++;
 			}
 		}
-		draw(&k, &k.buf[back], f);
-		if (in.ndev) draw_pointer(&k, &k.buf[back], &in.ptr);
+		restore(&k, back, &base);                   /* sirf pichhle frame ke badle hisse */
+		draw_bar(&k, &k.buf[back], f);
+		if (in.ndev) draw_pointer(&k, back, &in.ptr);
+		uint64_t render = zl_now_ns() - t0;
+		if (render > max_render) max_render = render;
 		if (zl_kms_flip(&k, back)) break;
 		uint64_t ts; uint32_t seq;
 		if (zl_kms_wait_flip(&k, &ts, &seq)) break;
+		/* Jis vblank ke liye banaya tha, us se aadha period se zyada baad aaya = deadline chhoot gayi. */
+		if (fs.target_vblank_ns && ts > fs.target_vblank_ns + period / 2) deadline_miss++;
+		zl_frame_sched_flipped(&fs, ts);
 		if (in_ts && ts > in_ts) lat[nlat++] = ts - in_ts;   /* touch se flip tak */
 		if (prev) {
 			uint64_t d = ts - prev;
@@ -151,6 +243,8 @@ int main(int argc, char **argv)
 	if (n) {
 		printf("summary: %u flips in %.3f s, avg %.3f ms, min %.3f ms, max %.3f ms, missed vblank %u (period %.3f ms)\n",
 		       n + 1, (prev - first) / 1e9, sum / 1e6 / n, mind / 1e6, maxd / 1e6, missed, period / 1e6);
+		printf("frame-scheduler: render max %.3f ms, deadline miss %u, der se jaage %u, jaagne mein max der %.3f ms\n",
+		       max_render / 1e6, deadline_miss, fs.late_wakeups, fs.max_wake_late_ns / 1e6);
 		if (n + 1 == frames) printf("ZL-COMP-OK\n");
 	}
 	if (nlat) {
@@ -164,6 +258,7 @@ int main(int argc, char **argv)
 	if (hold > 0) sleep((unsigned)hold);   /* aakhri frame screen pe rehne do (screenshot ke liye) */
 	zl_input_close(&in);
 	free(lat);
+	free(base.px);
 	zl_kms_close(&k);
 	return n + 1 == frames ? 0 : 1;
 }
