@@ -1,11 +1,75 @@
-# services/admit/
+# services/admit/: zl-admitd
 
-zl-admitd (Layer 8): app ka RT contract check: CPU budget (`SCHED_DEADLINE` jaisa sum runtime/period), hardware rate, thermal headroom. Haan to grant, na to saaf reason aur counter-offer.
+Layer 8: app kaam shuru karne se pehle contract maangta hai ("har 10 ms mein 2 ms CPU, aur `/hw/gyro` 1000 Hz pe"). zl-admitd hisaab lagata hai aur **GRANT** ya **DENY + wajah + counter-offer** deta hai. Haan bola to kernel pe bhi lagata hai (`--apply`): app ka process RT CPU ke cgroup `zl.rtN` mein, aur thread pe `SCHED_DEADLINE`. **Abhi kya bana hai (2026-12-27):** CPU, hardware aur thermal check, counter-offer, kernel pe lagana, `zl-admit` CLI. Renegotiation (overload pe soft contracts kam karna) aage.
 
-Kernel ke admission ka pehla test (QEMU, CPU 2-3): [`kernel/qemu/results/2026-12-27-sched-deadline.md`](../../kernel/qemu/results/2026-12-27-sched-deadline.md). Hisaab mein har CPU ke `fair_server` (5%) ko bhi ghataana hai.
+```mermaid
+flowchart TB
+    REQ["app: ADMIT runtime/period, class, streams"] --> BAD{"sahi numbers?"}
+    BAD -->|"nahi"| D0["DENY why=bad"]
+    BAD -->|"haan"| HW{"har stream hwmap.toml ke rate ke andar?"}
+    HW -->|"nahi"| D1["DENY why=hw_rate + offer_rate_hz"]
+    HW -->|"haan"| TH{"thermal theek? (hard ko chhoot)"}
+    TH -->|"nahi"| D2["DENY why=thermal"]
+    TH -->|"haan"| CPU{"koi RT CPU: used + u <= had?<br/>(soft 0.80, firm/hard 0.95,<br/>IRQ CPU pe sirf chhote jobs)"}
+    CPU -->|"nahi"| D3["DENY why=cpu + offer_runtime_us / offer_period_us"]
+    CPU -->|"haan, sabse khaali CPU"| AP{"--apply?"}
+    AP -->|"nahi"| G["GRANT id cpu util"]
+    AP -->|"haan"| MV["process -> cgroup zl.rtN<br/>MOVED: thread naye CPU pe aaye"]
+    MV --> DL{"APPLY: kernel SCHED_DEADLINE?"}
+    DL -->|"EBUSY"| D4["DENY why=kernel (hisaab wapas)"]
+    DL -->|"haan"| G
+```
 
-Har RT CPU ka apna cpuset partition (`root`) hone pe hisaab per-CPU hai: har CPU pe ~0.95, ek CPU ka bacha budget doosre CPU ke task ko nahi milta. QEMU mein 2 ms / 10 ms ke 4 task per CPU mile, 5th `EBUSY` ([result](../../kernel/qemu/results/2026-12-27-cpuset-partition.md)). zl-admitd ko task ke liye CPU chun ke usi CPU ke budget se check karna hai.
+## Hisaab
 
-Jis RT CPU pe audio/touch ke IRQ threads (FIFO) hain, wahan DL tasks un threads ko rokte hain (DL class FIFO se upar). To zl-admitd bhaari DL kaam ko IRQ wale CPU se alag CPU pe rakhe, ya us CPU pe ek DL job ka max runtime chhota rakhe ([test](../../kernel/qemu/results/2026-12-27-irq-thread-dl.md)).
+- **Har RT CPU ka apna budget**, kyunki har RT CPU ka apna cpuset root partition (apna DL root domain) hai. Kernel ka `fair_server` 5% leta hai, isliye default had **0.95**. Kernel bhi yahi kehta hai: 0.2 ke 4 task per CPU, 5th `EBUSY` ([partition result](../../kernel/qemu/results/2026-12-27-cpuset-partition.md)).
+- **Class:** `soft` sirf 0.80 tak (firm/hard ke liye jagah bache), `firm` aur `hard` 0.95 tak. `hard` ko thermal pe bhi chhoot.
+- **CPU chunna:** jahan fit ho, unme sabse khaali (kaam failao). Kernel pe lage contracts: ek process ke saare ek hi CPU pe (process ek hi cgroup mein reh sakta hai).
+- **IRQ CPU** (`--irq-cpu C --irq-max-runtime-us N`): audio/touch IRQ threads wale CPU pe sirf chhote jobs, kyunki DL task FIFO IRQ threads ko rokta hai ([test](../../kernel/qemu/results/2026-12-27-irq-thread-dl.md)).
+- **Counter-offer:** sabse khaali CPU pe isi period mein kitna runtime (`offer_runtime_us`), ya isi runtime pe kitna lamba period (`offer_period_us`).
+- **Kernel aakhri faisla:** zl-admitd ke bahar ke DL tasks (jaise zl-init ke budget wale services) bhi kernel mein hain. Kernel `EBUSY` de to `DENY why=kernel`. Aage zl-init aur zl-admitd ek hi hisaab share karenge.
+
+**Kernel pe lagana do kadam mein kyun:** kernel `SCHED_DEADLINE` dete waqt thread ke *abhi ke* CPU ka root domain dekhta hai. Cgroup badalne se thread ki affinity badal jaati hai, par soya hua thread agle wake tak purane (housekeeping) CPU pe rehta hai, tab `EPERM`. Isliye zl-admitd pehle `MOVED` bhejta hai, library (`zl_admit_request`) thread ke naye CPU pe aane tak rukti hai, phir `APPLY`.
+
+## Protocol (`/run/zl/admit.sock`, SOCK_SEQPACKET, ek line)
+
+```text
+ADMIT name=imu-scope class=firm runtime_us=200 period_us=1000 [deadline_us=..] [stream=/hw/gyro@1000] [tid=N]
+  -> GRANT id=3 cpu=2 util=0.400 applied=0|1 [token=/hw/mic/0]
+  -> MOVED id=3 cpu=2          (tid + --apply: phir APPLY id=3)
+  -> DENY why=cpu|hw_rate|no_node|thermal|kernel|bad|full reason="..." [offer_runtime_us= offer_period_us= offer_cpu=] [offer_rate_hz= node=]
+RELEASE id=3 -> OK | ERR
+LIST         -> "cpu N used X free Y" aur "contract ..." lines
+```
+
+Socket band = us connection ke saare contracts khatam (thread wapas `SCHED_OTHER`). C API: [`include/zl_admit.h`](include/zl_admit.h).
+
+## Chalana
+
+```sh
+make                 # build/zl-admitd, build/zl-admit, build/zl-admit-test
+make test            # 7 tests, sirf hisaab (PC)
+make asan
+zl-admitd --rt-cpus 2-3 --apply --irq-cpu 2 --irq-max-runtime-us 500
+zl-admit request --name a1 --runtime 4000 --period 10000 --hold 10
+zl-admit ls
+```
+
+QEMU mein (kernel ke saath): `ZL_TEST=admit ZL_ISOL=2-3 ZL_ISOL_DOMAIN=0 ./run-qemu.sh` (pehle `zl-rtsetup` partitions banata hai, phir `zl-admit-test apply 2-3`).
+
+## Tests
+
+1. galat requests (runtime 0, deadline > period, period < 100 us, anjaan class, kachra, khaali): `why=bad`, phir sahi request chalti hai
+2. 0.2 ke 8 contracts dono CPU pe 4-4, 9th `DENY why=cpu` offer 1500 us / 13334 us; offer maana to GRANT; ek app band = jagah wapas
+3. soft ki had 0.80, firm 0.95
+4. IRQ CPU pe 2000 us jobs nahi, 300 us job wahi
+5. `/hw/gyro@2000` mana (offer 1000 Hz), anjaan node mana, `/hw/mic/0` pe `token=`
+6. 90 C pe firm mana, hard chalta; 60 C pe firm chalta
+7. (sirf `apply`) zl-admitd ki had jaan bujh ke 1.0: 10 apps mein 8 ko `SCHED_DEADLINE` + sahi cgroup, 2 ko kernel `EBUSY` = `DENY why=kernel`; ek app khatam to nayi ko jagah
+8. `SIGTERM`: saaf band
+
+Natije: [`../../kernel/qemu/results/2026-12-27-zl-admitd.md`](../../kernel/qemu/results/2026-12-27-zl-admitd.md).
+
+Design: [`docs/architecture.md`](../../../docs/architecture.md), "Layer 8".
 
 Wapas: [architecture/](../../README.md)

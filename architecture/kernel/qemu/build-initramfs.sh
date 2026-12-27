@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# build-initramfs.sh: chhota busybox initramfs, jisme static cyclictest + hackbench + zl-dltest + zl-rtsetup + zl-ring test/bench/control-socket test + zl-capd + zl-hwd/zl-hw + zl-audiod + zl-sensord hain.
+# build-initramfs.sh: chhota busybox initramfs, jisme static cyclictest + hackbench + zl-dltest + zl-rtsetup + zl-ring test/bench/control-socket test + zl-capd + zl-hwd/zl-hw + zl-audiod + zl-sensord + zl-admitd hain.
 # Output: $WORK/initramfs.cpio.gz
 set -euo pipefail
 
@@ -100,6 +100,13 @@ SDD="$HERE/../../services/sensord"
 "${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $HWINC "$SDD/zl-sensord.c" "$SDD/src/zl_sensord.c" $HWSRC $RINGSRC -lm -o "$ROOT/usr/bin/zl-sensord"
 "${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $HWINC "$SDD/tests/zl-sensor-test.c" "$SDD/src/zl_sensord.c" "$HWD/src/zl_hwd.c" $HWSRC "$CAP/src/zl_cap.c" $RINGSRC -lm -o "$ROOT/usr/bin/zl-sensor-test"
 "${CC_PREFIX}strip" "$ROOT/usr/bin/zl-sensord" "$ROOT/usr/bin/zl-sensor-test"
+# zl-admitd + zl-admit (architecture/services/admit/): RT contract admission
+ADM="$HERE/../../services/admit"
+ADMSRC="$ADM/src/zl_admitd.c $ADM/src/zl_admit.c $HWD/src/hwmap.c $HWD/src/zl_hw.c"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -I"$ADM/include" -I"$HWD/include" "$ADM/zl-admitd.c" $ADMSRC -lm -o "$ROOT/usr/bin/zl-admitd"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -I"$ADM/include" "$ADM/zl-admit.c" "$ADM/src/zl_admit.c" -o "$ROOT/usr/bin/zl-admit"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -I"$ADM/include" -I"$HWD/include" "$ADM/tests/zl-admit-test.c" $ADMSRC -lm -o "$ROOT/usr/bin/zl-admit-test"
+"${CC_PREFIX}strip" "$ROOT/usr/bin/zl-admitd" "$ROOT/usr/bin/zl-admit" "$ROOT/usr/bin/zl-admit-test"
 
 ( cd "$ROOT" && find . -print0 | cpio --null -o -H newc --owner root:root 2>/dev/null ) | gzip -9 > "$WORK/initramfs.cpio.gz"
 ls -lh "$WORK/initramfs.cpio.gz"

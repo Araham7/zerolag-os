@@ -83,7 +83,8 @@ Har phase ke aakhir mein ek gate hai, jo pass hue bina aage nahi badhna. Phase 0
 | `zl-hwd`: /hw tree, sim board (gyro, accel, light, proximity, gps, mic) aur `zl-hw` CLI | ho gaya (PC + QEMU arm64): 9/9 tests; 1 kHz gyro gap ke bina, 100 Hz apps ek hi ring share (decimation), mic bina token mana, revoke ke 17 ms mein band | [result](architecture/kernel/qemu/results/2026-12-27-zl-hwd.md) |
 | `zl-audiod`: mic -> gain + limiter -> speaker, 1 ms period (sim) | ho gaya (PC + QEMU arm64): 7/7 tests; PC pe xrun 0, mic se speaker 1.2 ms (prefill 2); zl-hwd crash pe chup aur ~0.3 s mein awaaz wapas; QEMU TCG ka 1 ms number bematlab | [result](architecture/kernel/qemu/results/2026-12-27-zl-audiod.md) |
 | `zl-sensord`: gyro + accel -> `/hw/orientation` (Madgwick) | ho gaya (PC + QEMU arm64): 5/5 tests; roll/pitch error max ~0.2 deg, sirf gyro se 12x behtar; zl-hwd crash ke baad bhi sahi | [result](architecture/kernel/qemu/results/2026-12-27-zl-sensord.md) |
-| `zl-ctl latency`, zl-admitd, app playback + mixer, asli backends (gpiod, iio, alsa) | design ho gaya, code baaki | [`docs/architecture.md`](docs/architecture.md) |
+| `zl-admitd`: RT contract admission (CPU budget, hardware rate, thermal, counter-offer, kernel pe `SCHED_DEADLINE`) | ho gaya (PC + QEMU arm64): 8/8 tests; har RT CPU 0.95, kernel ke saath 8 apps ko DL mila aur kernel ka `EBUSY` saaf `DENY` bana | [result](architecture/kernel/qemu/results/2026-12-27-zl-admitd.md) |
+| `zl-ctl latency`, app playback + mixer, contract renegotiation, asli backends (gpiod, iio, alsa) | design ho gaya, code baaki | [`docs/architecture.md`](docs/architecture.md) |
 
 QEMU TCG ke latency number emulator ke hain, kernel ke nahi: TCG se sirf ye pakka hota hai ki config aur boot line sahi kaam karti hai.
 
