@@ -710,6 +710,8 @@ Parser rules: har `len` ko bache hue bytes se check karo, strings NUL ke bina aa
 | `BUF_POOL` | server | `STREAM_ID`, `POOL_ID`, har buffer ka `BUF_INFO` | dmabuf fds, 8 tak |
 | `EVENT` | server | `STREAM_ID`, `EVENT_KIND` (`CLOSED`, `MOVED`, `REVOKED`, `PRODUCER_RESTART`) | `MOVED` mein naye fds |
 | `STATS_REQ` / `STATS` | client / server | `STREAM_ID`; jawab mein pushes, dropped, lost, wakes | 0 |
+| `START` / `START_ACK` | client / server | `STREAM_ID` (client ne fds check aur mmap kar liye; tabhi reader active) | 0 |
+| `CLOSE_ACK` | server | `STREAM_ID` | 0 |
 | `PING` / `PONG` | dono | koi nahi | 0 |
 | `ERROR` | server | `CODE` (errno jaisa), `REASON` (max 128 bytes, insaan ke padhne ke liye) | 0 |
 
@@ -1072,7 +1074,7 @@ Laptop pe RT kernel aur `isolcpus` optional hain: pehle normal kernel pe naapo, 
 
 ## Banane ka order
 
-**Abhi tak (27 Dec):** M1, M2 aur M3 ho gaye (v2 header line 0 ke saath): [`include/`](include/), [`src/zl_ring.c`](src/zl_ring.c), [`tests/`](tests/), [`bench/`](bench/). [Result](../kernel/qemu/results/2026-12-27-zl-ring.md).
+**Abhi tak (27 Dec):** M4 bhi ho gaya: [`proto/`](proto/), [`src/zl_ring_server.c`](src/zl_ring_server.c), [`src/zl_ring_client.c`](src/zl_ring_client.c), saath mein M5/M6 ke kuch hisse (`SO_PEERPIDFD`, reader mara to cleanup, uid/gid policy, cap token hook) ([result](../kernel/qemu/results/2026-12-27-zl-ring-ctl.md)). M1, M2 aur M3 ho gaye (v2 header line 0 ke saath): [`include/`](include/), [`src/zl_ring.c`](src/zl_ring.c), [`tests/`](tests/), [`bench/`](bench/). [Result](../kernel/qemu/results/2026-12-27-zl-ring.md).
 
 Har milestone ke aakhir mein ek gate hai. Gate pass hue bina aage mat badhna (architecture.md ke roadmap jaisa).
 

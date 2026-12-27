@@ -1,0 +1,116 @@
+/* zl_ring_ctl.h: zl-ring control plane: server (broker) aur client.
+ *
+ * Server: jis process mein rings hain (jaise zl-hwd), wo ek Unix socket (SOCK_SEQPACKET) kholta hai
+ * aur har ring ko ek node naam ("/hw/gyro") se register karta hai. App socket pe HELLO, OPEN bhejti
+ * hai; server peer ki pehchaan (SO_PEERCRED, SO_PEERPIDFD) aur node ki policy dekh ke data memfd (RO)
+ * aur reader page memfd (RW) SCM_RIGHTS se bhejta hai. Uske baad data sirf shared memory se jaata hai.
+ *
+ *   app                         server (broker thread)
+ *   HELLO  ------------------>  peer uid/pid, HELLO_ACK
+ *   OPEN "/hw/gyro" --------->  policy + rate + readers check, reader page
+ *          <----------------    OPEN_ACK + [data fd, page fd]
+ *   (fds check, mmap)
+ *   START  ------------------>  reader active (producer ab iska tail/in_wait dekhta hai)
+ *   ... zl_ring_pop / zl_ring_wait (socket ka koi kaam nahi) ...
+ *   CLOSE  ------------------>  reader page free
+ *
+ * Threading: server ke saare calls ek hi (broker) thread se. Producer apne thread se push karta rahe.
+ * Design: ../zl-ring.md "Control plane", "Security", "Failure aur crash cases".
+ */
+#ifndef ZL_RING_CTL_H
+#define ZL_RING_CTL_H
+
+#include "zl_ring.h"
+#include <sys/types.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define ZL_CTL_MAX_NODES          32
+#define ZL_CTL_MAX_STREAMS        8      /* ek client ke ek saath khule streams */
+#define ZL_CTL_DEFAULT_CLIENTS    64
+#define ZL_CTL_DEFAULT_HELLO_MS   1000   /* connect ke baad itne mein HELLO nahi = connection band */
+
+/* ---------------- server ---------------- */
+
+struct zl_peer { uid_t uid; gid_t gid; pid_t pid; };
+
+/* node ki ijazat: uid ya gid list mein ho (ya any). Root ko koi chhoot nahi: list mein daalo. */
+struct zl_node_policy {
+	uint32_t any;                /* 1 = sab ko ijazat (sirf non-sensitive nodes) */
+	uint32_t n_uid, n_gid;
+	uid_t    uid[8];
+	gid_t    gid[8];
+	uint32_t max_readers;        /* 0 = ZL_MAX_READERS */
+	uint32_t reliable;           /* 1 = is node ke readers ZL_RD_RELIABLE (sirf trusted readers wale node) */
+};
+
+/* optional hook (zl-capd token check yahin aayega). 0 = ijazat, -errno = mana.
+   token_fd: OPEN ke saath aaya cap token fd, ya -1. */
+typedef int (*zl_authorize_fn)(void *ctx, const struct zl_peer *peer, const char *node, int token_fd);
+
+struct zl_ring_server_opts {
+	const char     *path;            /* socket file, jaise /run/zl/hw.sock */
+	const char     *name;            /* HELLO_ACK mein SERVER_NAME */
+	mode_t          mode;            /* socket file ki permission (0 = 0666; asli ijazat node policy se) */
+	uint32_t        max_clients;     /* 0 = 64 */
+	uint32_t        hello_timeout_ms;/* 0 = 1000 */
+	zl_authorize_fn authorize;
+	void           *auth_ctx;
+};
+
+struct zl_ring_server_stats {
+	uint32_t clients, streams;
+	uint64_t accepted, rejected_full, dropped, bad_msgs, opens, open_errors;
+};
+
+struct zl_ring_server;
+int  zl_ring_server_create(const struct zl_ring_server_opts *o, struct zl_ring_server **out);
+/* ring ko naam se register karo. rate_hz = ring ka rate (OPEN mein isse zyada mana). ring server ka nahi hota:
+   remove_node ke baad bhi ring ka owner hi destroy kare. */
+int  zl_ring_server_add_node(struct zl_ring_server *s, const char *node, struct zl_ring *ring,
+                             uint32_t rate_hz, const struct zl_node_policy *pol);
+/* node hatao: uske har reader ko EVENT CLOSED, reader pages free */
+int  zl_ring_server_remove_node(struct zl_ring_server *s, const char *node);
+/* poll + kaam. timeout_ms: -1 = jab tak kuch na ho. 0 ya -errno. */
+int  zl_ring_server_run_once(struct zl_ring_server *s, int timeout_ms);
+int  zl_ring_server_node_readers(const struct zl_ring_server *s, const char *node);
+void zl_ring_server_get_stats(const struct zl_ring_server *s, struct zl_ring_server_stats *st);
+void zl_ring_server_destroy(struct zl_ring_server *s);
+
+/* ---------------- client ---------------- */
+
+struct zl_open_opts {
+	uint32_t rate_hz;            /* 0 = node ka rate */
+	uint32_t wait_mode;          /* ZL_WAIT_* */
+	uint32_t spin_ns;
+	uint32_t history;
+	uint64_t expect_schema;      /* 0 = koi bhi */
+	int      cap_token_fd;       /* -1 = nahi */
+};
+
+struct zl_stream_info {
+	uint64_t stream_id, schema_hash;
+	uint32_t reader_idx, slot_size, slot_count, policy, rate_hz, sample_format, clock_id;
+};
+
+struct zl_ring_client;
+/* connect + HELLO. timeout_ms har request ka (0 = 500). 0 ya -errno */
+int  zl_ring_client_connect(const char *path, const char *name, int timeout_ms, struct zl_ring_client **out);
+/* OPEN + fds check + attach + START. Server mana kare to uska code (-EPERM, -ENOENT, -ERANGE, -EBUSY ...),
+   reason mein server ki line. Galti pe koi fd ya mapping nahi bachti. */
+int  zl_ring_client_open(struct zl_ring_client *c, const char *node, const struct zl_open_opts *o,
+                         struct zl_ring_reader **rd, struct zl_stream_info *info, char *reason, size_t reason_cap);
+int  zl_ring_client_close_stream(struct zl_ring_client *c, uint64_t stream_id, struct zl_ring_reader *rd);
+int  zl_ring_client_stats(struct zl_ring_client *c, uint64_t stream_id, struct zl_ring_stats *st);
+int  zl_ring_client_ping(struct zl_ring_client *c);
+/* server ka EVENT aaya ho to: 1 + stream_id/kind, warna 0 (bina ruke) */
+int  zl_ring_client_poll_event(struct zl_ring_client *c, uint64_t *stream_id, uint32_t *kind);
+int  zl_ring_client_fd(const struct zl_ring_client *c);
+void zl_ring_client_destroy(struct zl_ring_client *c);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
