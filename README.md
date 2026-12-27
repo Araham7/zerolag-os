@@ -62,6 +62,7 @@ Har phase ke aakhir mein ek gate hai, jo pass hue bina aage nahi badhna. Phase 0
 | Audio IRQ thread (FIFO) + DL task ek CPU pe (`zl.test=irq`) | ho gaya (QEMU TCG): same CPU pe DL ke saath IRQ thread p99 0.9 se 5.6 ms; DL doosre CPU pe ho to koi asar nahi. IRQ threads aur bhaari DL alag CPU pe | [result](architecture/kernel/qemu/results/2026-12-27-irq-thread-dl.md) |
 | `zl-rtsetup`: RT CPU setup ka pehla asli C program (zl-init ka hissa) | ho gaya (QEMU TCG): partition, background kaam aur IRQ housekeeping pe, har kadam check; teeno pichhle test ke nateeje wahi; galat boot line pe saaf FAIL | [code](architecture/init/rtsetup/README.md), [result](architecture/kernel/qemu/results/2026-12-27-zl-rtsetup.md) |
 | zl-compositor v0: DRM/KMS atomic, double buffer, flip time (C, bina libdrm) | ho gaya (QEMU TCG, virtio-gpu): screen pe window, 300/300 flip, 0 missed vblank | [code](architecture/compositor/README.md), [result](architecture/compositor/qemu/results/2026-12-27-first-window.md) |
+| zl-compositor v0.2: touch aur mouse (evdev, bina libinput) screen pe dot, touch se flip time | ho gaya (QEMU TCG, virtio-multitouch + tablet): 600/600 flip, touch->flip p50 ~20 ms (abhi 1.5 frame, frame scheduler se ghatega) | [result](architecture/compositor/qemu/results/2026-12-27-touch-input.md) |
 | UI toolkit: pehle apna zl-ui, phir LVGL, phir Qt/Flutter (Wayland bridge se) | faisla ho gaya, code baaki | [`architecture/compositor/`](architecture/compositor/README.md) |
 | Asli latency number (arm64 KVM ya phone) | baaki | |
 | `zl-rt-power`, power policy | baaki | |

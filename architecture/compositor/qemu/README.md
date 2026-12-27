@@ -8,7 +8,8 @@ Laptop pe phone ki screen ki jagah QEMU ka `virtio-gpu` chalta hai. GPU nahi cha
 - `build-ui-kernel.sh`: kernel ka apna `build-kernel.sh` hi chalata hai, `zl-base.config` + `compositor.config` ke saath, alag folder `~/zl-work/build-arm64-ui` mein.
 - `build-ui-initramfs.sh`: busybox + `zl-compositor` ka chhota initramfs (`~/zl-work/initramfs-ui.cpio.gz`).
 - `init`: sirf is test ka PID 1 (zl-init nahi). Compositor chala ke band.
-- `run-ui-qemu.sh`: QEMU chalata hai. `ZL_SHOT=file.png` se aakhri frame ka screenshot, `ZL_VIEW=1` se QEMU ki window khulti hai.
+- `run-ui-qemu.sh`: QEMU chalata hai. Settings: `ZL_FRAMES` (kitne frame, default 300), `ZL_HOLD` (aakhri frame kitne second rahe), `ZL_INPUT=touch|tablet|mouse|none` (QEMU ka input device, default touch), `ZL_INPUT_TEST=1` (nakli touch bhej ke latency naapo), `ZL_SHOT=file.png` (aakhri frame ka screenshot), `ZL_VIEW=1` (QEMU ki window khulti hai).
+- `send-input.py`: QEMU ke QMP socket se nakli touch ya tablet events (gol raasta, 100 baar/second).
 - `results/`: test ke nateeje.
 
 ## Chalana
@@ -19,11 +20,12 @@ sudo apt install qemu-system-arm gcc-aarch64-linux-gnu flex bison bc libssl-dev 
 ./build-ui-initramfs.sh                      # busybox source busybox.net se
 # ya pehle se bana static busybox:  BUSYBOX_BIN=/path/busybox ./build-ui-initramfs.sh
 #   (Ubuntu: `apt-get download busybox-static:arm64`, phir dpkg-deb -x, usr/bin/busybox)
-FRAMES=300 ./run-ui-qemu.sh                  # serial pe flip summary
-ZL_VIEW=1 FRAMES=1000 ./run-ui-qemu.sh       # apni aankh se window dekho
+ZL_FRAMES=300 ./run-ui-qemu.sh                          # serial pe flip summary
+ZL_FRAMES=600 ZL_INPUT_TEST=1 ./run-ui-qemu.sh          # nakli touch + touch->flip latency
+ZL_VIEW=1 ZL_INPUT=tablet ZL_FRAMES=3000 ./run-ui-qemu.sh   # window kholo, apne mouse se dot chalao
 ```
 
-Sahi chala to log mein `summary: 300 flips ... missed vblank 0` aur `ZL-COMP-OK` aata hai.
+Sahi chala to log mein `summary: 300 flips ... missed vblank 0` aur `ZL-COMP-OK` aata hai. Input aaya ho to `input: ... touch->flip p50 ...` aur `ZL-INPUT-OK` bhi.
 
 **Dhyan:** QEMU ka vblank nakli timer hai (virtio-gpu 75 Hz), isliye flip time ke number sirf loop sahi hai ya nahi ye dikhate hain, asli panel ka latency nahi.
 
