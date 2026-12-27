@@ -7,7 +7,8 @@
  *   kyunki DL task FIFO IRQ threads ko rok deta hai (results/2026-12-27-irq-thread-dl.md).
  *   CPU chunna: jahan fit ho, unme sabse khaali (kaam failao).
  * Hardware: har stream "node@rate" hwmap.toml ke rate_hz_max ke andar. Sensitive node = token chahiye.
- * Thermal: koi zone thermal_max_c se garam = naye firm/soft mana (hard chalta hai).
+ * Thermal: koi zone thermal_max_c se garam = naye firm/soft mana (hard chalta hai), aur chalte soft contracts
+ * apne min_runtime tak kam (RENEG). thermal_max_c - hyst se neeche aane pe wapas.
  * Mana pe counter-offer: sabse khaali CPU pe isi period mein kitna runtime, ya isi runtime pe kitna period.
  * --apply: kernel pe bhi lagao: app ka process cgroup zl.rtN mein, thread pe SCHED_DEADLINE. Kernel EBUSY
  * de (koi aur DL task bhi us CPU pe) to DENY why=kernel. Socket band = contracts khatam (thread SCHED_OTHER).
@@ -58,7 +59,8 @@ static struct {
 	int      no_scan;
 	int      irq_cpu; uint32_t irq_max_runtime;
 	const char *sock, *status, *hwmap, *thermal_dir, *cg, *prefix;
-	double   thermal_max_c;
+	double   thermal_max_c, thermal_hyst_c, temp;
+	int      hot;                          /* garam: soft contracts min pe, regrow band */
 	int      apply;
 	struct zl_hw_node_cfg nodes[ZL_HW_MAX_NODES]; int n_nodes;
 	struct contract c[MAX_CONTRACTS];
@@ -176,6 +178,7 @@ static void write_status(void)
 	FILE *f = fopen(tmp, "we"); if (!f) return;
 	fprintf(f, "limit %.2f soft_limit %.2f granted %llu denied %llu renegs %llu apply %d\n", D.limit, D.soft_limit,
 	        (unsigned long long)D.granted, (unsigned long long)D.denied, (unsigned long long)D.renegs, D.apply);
+	if (D.temp > -999) fprintf(f, "thermal %.1f C had %.1f hyst %.1f %s\n", D.temp, D.thermal_max_c, D.thermal_hyst_c, D.hot ? "garam" : "theek");
 	for (int i = 0; i < D.n_cpus; i++) { char l[160]; cpu_line(l, sizeof l, i); fputs(l, f); }
 	for (int i = 0; i < MAX_CONTRACTS; i++) if (D.c[i].used)
 		fprintf(f, "contract %u %s %s cpu %d %u/%u us u %.3f pid %d tid %d applied %d want %u min %u\n", D.c[i].id, D.c[i].name, cls_name[D.c[i].cls],
@@ -282,10 +285,11 @@ static int shrink(int i, double need, uint32_t for_id, const char *for_name)
 	return 0;
 }
 /* contract gaya: CPU ke kam kiye hue soft contracts ko jitna ho sake wapas badhao */
+static const char *regrow_why;            /* NULL = "jagah wapas" */
 static void regrow(int cpu)
 {
 	int i = cpu_idx(cpu);
-	if (i < 0) return;
+	if (i < 0 || D.hot) return;            /* garam phone pe soft wapas nahi badhte */
 	scan_kernel();
 	for (int j = 0; j < MAX_CONTRACTS; j++) {
 		struct contract *k = &D.c[j];
@@ -296,7 +300,36 @@ static void regrow(int cpu)
 		if (nrt > k->want_rt) nrt = k->want_rt;
 		if (nrt <= k->runtime || set_runtime(k, nrt)) continue;
 		D.renegs++;
-		notify(k, nrt == k->want_rt ? "jagah wapas: poora maanga mila" : "jagah wapas: thoda");
+		notify(k, regrow_why ? regrow_why : nrt == k->want_rt ? "jagah wapas: poora maanga mila" : "jagah wapas: thoda");
+	}
+}
+
+/* har 500 ms: garam hua to saare soft contracts min pe; thanda (had - hyst) to wapas */
+static void write_status(void);
+static void thermal_tick(void)
+{
+	double t = thermal_max();
+	D.temp = t;
+	if (t <= -999) return;
+	char why[64];
+	if (!D.hot && t >= D.thermal_max_c) {
+		D.hot = 1;
+		snprintf(why, sizeof why, "phone garam (%.1f C): soft contracts min pe", t);
+		for (int j = 0; j < MAX_CONTRACTS; j++) {
+			struct contract *k = &D.c[j];
+			if (!k->used || k->pending || k->cls != ZL_CLASS_SOFT || k->runtime <= k->min_rt) continue;
+			if (set_runtime(k, k->min_rt)) continue;
+			D.renegs++; notify(k, why);
+		}
+		write_status();
+	} else if (D.hot && t < D.thermal_max_c - D.thermal_hyst_c) {
+		D.hot = 0;
+		snprintf(why, sizeof why, "phone thanda (%.1f C): budget wapas", t);
+		regrow_why = why;
+		scan_kernel();
+		for (int i = 0; i < D.n_cpus; i++) regrow(D.cpus[i]);
+		regrow_why = NULL;
+		write_status();
 	}
 }
 
@@ -483,7 +516,7 @@ static int parse_cpus(const char *s)
 static int usage(void)
 {
 	fprintf(stderr, "zl-admitd --rt-cpus 2-3 [--limit 0.95] [--soft-limit 0.80] [--irq-cpu C --irq-max-runtime-us N]\n"
-	                "           [--hwmap F] [--thermal-dir D] [--thermal-max-c 85] [--apply [--cg /sys/fs/cgroup] [--prefix zl.rt]]\n"
+	                "           [--hwmap F] [--thermal-dir D] [--thermal-max-c 85] [--thermal-hyst-c 5] [--apply [--cg /sys/fs/cgroup] [--prefix zl.rt]]\n"
 	                "           [--no-kernel-scan] [--sock P] [--status F]\n");
 	return 2;
 }
@@ -491,7 +524,7 @@ static int usage(void)
 int zl_admitd_main(int argc, char **argv)
 {
 	memset(&D, 0, sizeof D);
-	D.limit = 0.95; D.soft_limit = 0.80; D.irq_cpu = -1; D.irq_max_runtime = 500; D.thermal_max_c = 85;
+	D.limit = 0.95; D.soft_limit = 0.80; D.irq_cpu = -1; D.irq_max_runtime = 500; D.thermal_max_c = 85; D.thermal_hyst_c = 5; D.temp = -1000;
 	D.sock = ZL_ADMIT_SOCK; D.status = ZL_ADMIT_STATUS; D.hwmap = "/etc/zl/hwmap.toml"; D.thermal_dir = "/sys/class/thermal";
 	D.cg = "/sys/fs/cgroup"; D.prefix = "zl.rt";
 	const char *cpus = NULL;
@@ -509,6 +542,7 @@ int zl_admitd_main(int argc, char **argv)
 		else if (!strcmp(k, "--hwmap")) D.hwmap = v;
 		else if (!strcmp(k, "--thermal-dir")) D.thermal_dir = v;
 		else if (!strcmp(k, "--thermal-max-c")) D.thermal_max_c = atof(v);
+		else if (!strcmp(k, "--thermal-hyst-c")) D.thermal_hyst_c = atof(v);
 		else if (!strcmp(k, "--cg")) D.cg = v;
 		else if (!strcmp(k, "--prefix")) D.prefix = v;
 		else if (!strcmp(k, "--sock")) D.sock = v;
@@ -537,8 +571,11 @@ int zl_admitd_main(int argc, char **argv)
 		struct pollfd p[MAX_CLIENTS + 1]; int map[MAX_CLIENTS + 1], np = 0;
 		p[np].fd = lfd; p[np].events = POLLIN; map[np++] = -1;
 		for (int i = 0; i < MAX_CLIENTS; i++) if (D.cl[i].fd >= 0) { p[np].fd = D.cl[i].fd; p[np].events = POLLIN; map[np++] = i; }
-		int r = poll(p, (nfds_t)np, wd ? wd / 2 : 500);
+		int r = poll(p, (nfds_t)np, wd && wd / 2 < 250 ? wd / 2 : 250);
 		if (wd) zl_service_alive();
+		{ static uint64_t next_th; struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+		  uint64_t now = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+		  if (now >= next_th) { thermal_tick(); next_th = now + 500000000ull; } }
 		if (r <= 0) continue;
 		if (p[0].revents & POLLIN) {
 			int cfd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);

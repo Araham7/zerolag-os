@@ -48,6 +48,7 @@ GRANT + `--apply` = thread `SCHED_DEADLINE` pe; GRANT sirf hisaab = grant ke CPU
 - Hard/firm kahin fit na ho to woh RT CPU chuna jaata hai jahan sabse kam chhedna pade; sabse zyada chhod sakne wala soft pehle kam hota hai (kernel pe bhi). App ko `RENEG id= runtime_us= period_us= want_us= reason=` milta hai (`zl_admit_event()`).
 - Min tak bhi kam karke jagah na bane to kuch nahi chheda jaata: `DENY why=cpu` + counter-offer.
 - Contract jaate hi us CPU ke kam kiye soft contracts jitna ho sake wapas badhte hain (phir `RENEG`).
+- **Thermal:** koi thermal zone had (`--thermal-max-c 85`) paar kare to saare soft contracts apne min pe (kernel pe bhi) aur `RENEG`; had se `--thermal-hyst-c 5` neeche aane tak garam hi maana jaata hai (soft wapas nahi badhte), phir sab wapas. Hard/firm ko nahi chhua jaata.
 - `LIST`: `contract 1 music soft cpu 2 4500/10000 us (maanga 6000, kam kiya)`. CLI: `zl-admit request --class soft --runtime 6000 --min-runtime 3000 --period 10000 --hold 10`.
 
 ## Protocol (`/run/zl/admit.sock`, SOCK_SEQPACKET, ek line)
@@ -86,7 +87,8 @@ QEMU mein (kernel ke saath): `ZL_TEST=admit ZL_ISOL=2-3 ZL_ISOL_DOMAIN=0 ./run-q
 6. 90 C pe firm mana, hard chalta; 60 C pe firm chalta
 7. (sirf `apply`) zl-admitd ki had jaan bujh ke 1.0: 10 apps mein 8 ko `SCHED_DEADLINE` + sahi cgroup, 2 ko kernel `EBUSY` = `DENY why=kernel`; ek app khatam to nayi ko jagah
 8. renegotiation: hard ke liye soft min tak kam (RENEG 4500), min se neeche nahi (DENY), hard gaya to wapas (RENEG 6000)
-9. `SIGTERM`: saaf band
+9. thermal: 90 C pe soft min pe (RENEG 2000), hard ko kuch nahi, 82 C pe kuch nahi (hysteresis), 60 C pe wapas (RENEG 6000)
+10. `SIGTERM`: saaf band
 
 Natije: [`../../kernel/qemu/results/2026-12-27-zl-admitd.md`](../../kernel/qemu/results/2026-12-27-zl-admitd.md).
 

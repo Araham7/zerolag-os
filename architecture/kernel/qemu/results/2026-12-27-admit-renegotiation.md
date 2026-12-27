@@ -51,7 +51,20 @@ kernel WARN/BUG: 0
 
 Kernel ne music ka runtime ghatana maana aur phir call ko DEADLINE diya (warna `EBUSY` aata), aur call ke jaane pe music ko poora 6 ms wapas mila. Admit ke saare 9 tests, CLI demo, bahar ke DL task ka hisaab aur daemons ke contracts bhi isi run mein pass.
 
+## Baad mein joda: thermal renegotiation (27 Dec)
+
+zl-admitd har 500 ms thermal zones padhta hai. Koi zone had (`--thermal-max-c`, default 85 C) paar kare to saare soft contracts apne `min_runtime_us` pe (kernel pe bhi) aur har app ko `RENEG reason="phone garam (90.0 C): ..."`. Hard aur firm ko nahi chhua jaata. Jab tak `had - hyst` (`--thermal-hyst-c`, default 5 C) se neeche na aaye, garam hi maana jaata hai, aur tab tak koi soft contract wapas nahi badhta (hard ke jaane pe bhi nahi). Thanda hone pe sab wapas (`RENEG reason="phone thanda ..."`). Halat file mein `thermal 90.0 C had 85.0 hyst 5.0 garam`.
+
+```mermaid
+stateDiagram-v2
+    theek --> garam: temp >= 85 C / soft contracts min pe, RENEG
+    garam --> garam: 80 C < temp (hysteresis)
+    garam --> theek: temp < 80 C / soft wapas poore, RENEG
+```
+
+Test 9 (PC + ASan + QEMU arm64): soft music 6000 (min 2000) + hard call 3000. 90 C pe music ko `RENEG 2000`, call ko kuch nahi; 82 C pe kuch nahi badla (hysteresis); 60 C pe music ko `RENEG 6000`. Admit ke 10/10 tests pass, kernel WARN 0.
+
 ## Aage
 
 - App ko `RENEG` pe apna kaam chhota karna hai (jaise music app buffer bada kare). Abhi sirf message milta hai; libzl-audio jaisi libraries ise apne aap sambhalengi.
-- Thermal pe bhi isi raste soft contracts kam karna.
+- Asli phone pe thermal zones ke naam aur had board package (`hwmap.toml`) se.

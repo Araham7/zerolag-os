@@ -278,6 +278,30 @@ static int t_reneg(void)
 	return 0;
 }
 
+static int t_thermal_reneg(void)
+{
+	set_temp(40000);
+	int f1 = zl_admit_connect(SOCK), f2 = zl_admit_connect(SOCK);
+	struct zl_admit_reply o; struct zl_admit_reneg ev;
+	struct zl_admit_req music = { .name = "music", .cls = ZL_CLASS_SOFT, .runtime_us = 6000, .period_us = 10000, .min_runtime_us = 2000 };
+	struct zl_admit_req call = { .name = "call", .cls = ZL_CLASS_HARD, .runtime_us = 3000, .period_us = 10000 };
+	CHECK(zl_admit_request(f1, &music, &o) == 0 && o.granted, "music\n");
+	CHECK(zl_admit_request(f2, &call, &o) == 0 && o.granted, "call\n");
+	set_temp(90000);
+	int e1 = zl_admit_event(f1, &ev, 1500); struct zl_admit_reneg hot = ev;
+	int e2 = zl_admit_event(f2, &ev, 300);           /* hard ko kuch nahi */
+	set_temp(82000);                                  /* 85 - 5 = 80 se upar: abhi bhi garam */
+	int e3 = zl_admit_event(f1, &ev, 1200);
+	set_temp(60000);
+	int e4 = zl_admit_event(f1, &ev, 1500);
+	printf("    soft music 6000 (min 2000) + hard call 3000; 90 C: music RENEG %s %u us (\"%s\"), call ko %s; 82 C (hysteresis): %s; 60 C: music RENEG %u us (\"%s\")\n",
+	       e1 == 1 ? "haan" : "nahi", hot.runtime_us, hot.reason, e2 == 1 ? "RENEG (galat)" : "kuch nahi", e3 == 1 ? "badla (galat)" : "kuch nahi", ev.runtime_us, ev.reason);
+	close(f1); close(f2); msleep(50);
+	set_temp(40000);
+	CHECK(e1 == 1 && hot.runtime_us == 2000 && e2 == 0 && e3 == 0 && e4 == 1 && ev.runtime_us == 6000, "thermal renegotiation\n");
+	return 0;
+}
+
 static int t_term(void)
 {
 	int ex = stop();
@@ -306,7 +330,8 @@ int main(int argc, char **argv)
 	result("6 thermal: garam pe sirf hard", t_thermal());
 	if (apply) result("7 kernel pe: cgroup zl.rtN + SCHED_DEADLINE, kernel EBUSY = DENY", t_apply());
 	result("8 renegotiation: hard ke liye soft apne min tak kam, hard gaya to wapas", t_reneg());
-	result("9 SIGTERM pe saaf band", t_term());
+	result("9 thermal: garam pe soft min tak, hysteresis, thanda pe wapas", t_thermal_reneg());
+	result("10 SIGTERM pe saaf band", t_term());
 	unlink(MAP);
 	char cmd[64]; snprintf(cmd, sizeof cmd, "rm -rf %s", TH); (void)!system(cmd);
 	printf("%s: %d fail\n", fails ? "FAIL" : "PASS", fails);

@@ -98,7 +98,8 @@ Har phase ke aakhir mein ek gate hai, jo pass hue bina aage nahi badhna. Phase 0
 | zl-hwd recording replay (`zl-hw record`, `signal = "replay"`) | ho gaya (PC + QEMU arm64): 10/10 tests; sim se record karke replay pe zl-sensord sahi orientation deta hai | [result](architecture/kernel/qemu/results/2026-12-27-zl-hwd-replay.md) |
 | threaded RT cgroups (`zl-rtsetup --threaded`): process ka sirf RT thread RT CPU pe | ho gaya (QEMU arm64): audio-spk, audio-mic, sensord-fusion DEADLINE pe RT CPUs pe, baaki threads CPU 0-1 pe, band = threads wapas | [result](architecture/kernel/qemu/results/2026-12-27-threaded-rt-cgroups.md) |
 | zl-audiod har app ka volume (app khud ya volume control id se, 1 ms ramp, mute) | ho gaya (PC + QEMU arm64): 17/17 tests; -6 dB = 8211, -20 dB = 1638, mute = 0 | [result](architecture/kernel/qemu/results/2026-12-27-zl-audiod-apps.md) |
-| asli backends (gpiod, iio, alsa), stereo + resampling, thermal pe renegotiation | design ho gaya, code baaki | [`docs/architecture.md`](docs/architecture.md) |
+| zl-admitd thermal renegotiation (garam pe soft contracts min pe, hysteresis, thanda pe wapas) | ho gaya (PC + QEMU arm64): 10/10 tests; 90 C pe music 6 ms se 2 ms, 60 C pe wapas 6 ms, hard ko kuch nahi | [result](architecture/kernel/qemu/results/2026-12-27-admit-renegotiation.md) |
+| asli backends (gpiod, iio, alsa), stereo + resampling | design ho gaya, code baaki | [`docs/architecture.md`](docs/architecture.md) |
 
 QEMU TCG ke latency number emulator ke hain, kernel ke nahi: TCG se sirf ye pakka hota hai ki config aur boot line sahi kaam karti hai.
 
