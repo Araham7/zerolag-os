@@ -95,6 +95,12 @@ HWSRC="$HWD/src/zl_hw.c $HWD/src/hwmap.c $HWD/src/gpiod.c $TRACE/src/zl_trace.c"
 "${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $HWINC "$HWD/tests/zl-hw-test.c" "$HWD/src/zl_hwd.c" $HWSRC "$CAP/src/zl_cap.c" "$CAP/src/zl_capd.c" $RINGSRC -lm -o "$ROOT/usr/bin/zl-hw-test"
 "${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $HWINC "$HWD/tests/zl-gpio-test.c" "$HWD/src/zl_hwd.c" $HWSRC "$CAP/src/zl_cap.c" $RINGSRC -lm -o "$ROOT/usr/bin/zl-gpio-test"
 "${CC_PREFIX}strip" "$ROOT/usr/bin/zl-hwd" "$ROOT/usr/bin/zl-hw" "$ROOT/usr/bin/zl-hw-test" "$ROOT/usr/bin/zl-gpio-test"
+# zl-powerd (RT CPUs ki bijli) + zl-power CLI + test
+PWR="$HERE/../../services/power"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -I"$PWR/include" "$PWR/zl-powerd.c" "$PWR/src/zl_powerd.c" -o "$ROOT/usr/bin/zl-powerd"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -I"$PWR/include" "$PWR/zl-power.c" "$PWR/src/zl_powerd.c" -o "$ROOT/usr/bin/zl-power"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -I"$PWR/include" "$PWR/tests/zl-power-test.c" "$PWR/src/zl_powerd.c" -o "$ROOT/usr/bin/zl-power-test"
+"${CC_PREFIX}strip" "$ROOT/usr/bin/zl-powerd" "$ROOT/usr/bin/zl-power" "$ROOT/usr/bin/zl-power-test"
 # zl-netd (network manager) + zl-net CLI + test (veth + apna DHCP server)
 NETD="$HERE/../../services/net"; NETSRC="$NETD/src/zl_netd.c $NETD/src/nl.c $NETD/src/nl80211.c $NETD/src/dhcp.c $NETD/src/client.c $NETD/src/wpa.c $NETD/src/wpa_crypto.c"
 "${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -I"$NETD/include" "$NETD/zl-netd.c" $NETSRC -o "$ROOT/usr/bin/zl-netd"

@@ -162,7 +162,7 @@ isolcpus=managed_irq,6-7 nohz_full=6-7 rcu_nocbs=6-7 irqaffinity=0-3
 
 **Tumhare apne kernel changes (fork mein):**
 
-1. **zl-rt-power driver:** RT cores ke deep idle states band karna (per-CPU PM QoS `pm_qos_resume_latency_us`), unki frequency fix karna, aur thermal throttling aane se pehle userspace ko warning dena.
+1. **zl-rt-power driver:** RT cores ke deep idle states band karna (per-CPU PM QoS `pm_qos_resume_latency_us`), unki frequency fix karna, aur thermal throttling aane se pehle userspace ko warning dena. **2026-12-27:** ye teeno kaam kernel ke maujooda sysfs se ho jaate hain, isliye pehle userspace daemon [`zl-powerd`](../architecture/services/power/README.md) bana, contract wale RT CPU pe hi (PC + QEMU 8/8). Kernel driver tab, jab phone pe userspace kam pade.
 2. **SCHED\_DEADLINE ka use:** Linux mein `SCHED_DEADLINE` (runtime, deadline, period) pehle se hai aur iska apna admission test hai. Tumhara RT contract system (Layer 8) isi ke upar banega, naya scheduler likhne ki zaroorat nahi.
 3. **Latency tracepoints:** driver IRQ se userspace tak ke har hop pe tracepoint, jaise `zl_hw_sample`, `zl_ring_push`. Ye Layer 4 aur 5 ke timestamps se match honge.
 4. **Tumhare drivers:** Layer 2 ke saare drivers `drivers/` ke sahi subsystem folder mein, alag commits mein.

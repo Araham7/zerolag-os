@@ -13,7 +13,7 @@ Hardware Tree ke upar baithne wali daemons. Har service zl-init se apne RT contr
 - [`link/`](link/)
 - [`modem/`](modem/)
 - [`net/`](net/): zl-netd, network manager (ethernet + DHCP, WiFi khula aur WPA2) aur zl-btd (Bluetooth: power, scan)
-- [`power/`](power/)
+- [`power/`](power/): zl-powerd, RT CPUs ki bijli contract ke hisaab se + garmi ki chetavni
 - [`sensord/`](sensord/): zl-sensord, gyro + accel -> /hw/orientation (bana, 27 Dec)
 
 Pura design: [`docs/architecture.md`](../../docs/architecture.md), section "Layer 7: Media services (audio, sensors, camera, GPS, fingerprint)".
