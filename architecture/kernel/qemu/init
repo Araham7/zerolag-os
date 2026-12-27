@@ -2,10 +2,13 @@
 # ZeroLag OS test initramfs ka /init
 # Kernel cmdline se chalta hai:
 #   zl.test=baseline (default)  -> cyclictest idle + load, phir band
+#   zl.test=noise               -> osnoise + timerlat tracer, idle + load, phir band
 #   zl.test=shell               -> seedha shell
 #   zl.dur=30                   -> har cyclictest run kitne second
 #   zl.cpus=2,3                 -> cyclictest sirf in CPUs pe (default: sab online CPUs,
 #                                  isolcpus wale bhi)
+#   zl.hk=0,1                   -> noise test ka hackbench load sirf in CPUs pe
+#                                  (default: online CPUs mein se zl.cpus ke alawa)
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev 2>/dev/null
@@ -14,12 +17,13 @@ mkdir -p /dev/shm && mount -t tmpfs shm /dev/shm   # cyclictest ko shm_open chah
 mount -t debugfs none /sys/kernel/debug 2>/dev/null
 mount -t tracefs none /sys/kernel/tracing 2>/dev/null
 
-TEST=baseline; DUR=30; CPUS=
+TEST=baseline; DUR=30; CPUS=; HK=
 for a in $(cat /proc/cmdline); do
   case "$a" in
     zl.test=*) TEST="${a#zl.test=}";;
     zl.dur=*)  DUR="${a#zl.dur=}";;
     zl.cpus=*) CPUS="${a#zl.cpus=}";;
+    zl.hk=*)   HK="${a#zl.hk=}";;
   esac
 done
 # /init khud housekeeping CPUs pe chalta hai (isolcpus wale CPU uske mask mein nahi hote),
@@ -41,6 +45,105 @@ if [ "$TEST" = shell ]; then
   exec setsid cttyhack sh
 fi
 
+# "0-1,3" jaisi CPU list ko "0 1 3" mein kholna
+cpulist() {
+  echo "$1" | tr ',' '\n' | while IFS=- read a b; do
+    [ -n "$a" ] || continue; [ -n "$b" ] || b=$a
+    i=$a; while [ "$i" -le "$b" ]; do echo "$i"; i=$((i+1)); done
+  done
+}
+
+# Load ko process group mein chalana (setsid), taaki baad mein loop aur
+# chal rahe hackbench processes ek saath band ho sakein. $1 = taskset CPU list (khaali = sab).
+load_start() {
+  if [ -n "$1" ]; then
+    setsid taskset -c "$1" sh -c 'while :; do hackbench -g 2 -l 200 >/dev/null 2>&1; done' &
+  else
+    setsid sh -c 'while :; do hackbench -g 2 -l 200 >/dev/null 2>&1; done' &
+  fi
+  LOAD=$!
+}
+load_stop() {
+  kill -TERM -"$LOAD" 2>/dev/null   # minus = poora process group (loop + hackbench)
+  wait "$LOAD" 2>/dev/null
+  n=0; while pidof hackbench >/dev/null && [ $n -lt 5 ]; do sleep 1; n=$((n+1)); done
+  echo "load band (bache hackbench: $(pidof hackbench | wc -w))"
+}
+
+if [ "$TEST" = noise ]; then
+  T=/sys/kernel/tracing
+  if [ -z "$HK" ]; then
+    # housekeeping = online CPUs jo test list mein nahi hain
+    want=" $(cpulist "$CPUS" | tr '\n' ' ') "
+    HK=$(cpulist "$(cat /sys/devices/system/cpu/online)" | while read c; do
+      case "$want" in *" $c "*) ;; *) echo "$c";; esac; done | tr '\n' ',' | sed 's/,$//')
+  fi
+  echo "load cpus (hackbench): ${HK:-sab}"
+
+  # osnoise: har test CPU pe ek kthread 1 s period mein poora 1 s CPU pe ghoomta hai
+  # aur jo bhi use rokta hai (IRQ, softirq, doosra thread, hardware) wo "noise" hai.
+  # Har CPU ki har period ki ek line aati hai; yahan sab periods jod ke ek line per CPU.
+  osnoise_run() {
+    echo > $T/trace
+    echo "$CPUS" > $T/osnoise/cpus
+    echo 1000000 > $T/osnoise/period_us; echo 1000000 > $T/osnoise/runtime_us
+    echo osnoise > $T/current_tracer; echo 1 > $T/tracing_on
+    sleep "$DUR"
+    echo 0 > $T/tracing_on
+    awk '/^#/ {next}
+      { for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+\.[0-9]+:$/) break
+        if (i >= NF) next
+        c = $0; sub(/^.*\[0*/, "", c); sub(/\].*$/, "", c); c += 0
+        n[c]++; rt[c] += $(i+1); no[c] += $(i+2)
+        if ($(i+4) > ms[c]) ms[c] = $(i+4)
+        hw[c] += $(i+5); nmi[c] += $(i+6); irq[c] += $(i+7); sirq[c] += $(i+8); th[c] += $(i+9) }
+      END {
+        printf "%-4s %6s %12s %10s %9s %8s %5s %8s %6s %7s\n", "CPU", "sec", "noise_us", "avail_%", "max1_us", "HW", "NMI", "IRQ", "SIRQ", "THREAD"
+        for (c = 0; c < 64; c++) if (n[c])
+          printf "%-4d %6d %12d %10.5f %9d %8d %5d %8d %6d %7d\n", c, n[c], no[c], 100 - 100 * no[c] / rt[c], ms[c], hw[c], nmi[c], irq[c], sirq[c], th[c] }' $T/trace
+    echo nop > $T/current_tracer
+  }
+
+  # timerlat: har test CPU pe 1 ms ka timer; IRQ aur thread kitni der se jaage
+  # (timer ke time se), wo latency. Ye cyclictest jaisa hai, lekin kernel ke andar se.
+  timerlat_run() {
+    echo > $T/trace
+    echo "$CPUS" > $T/osnoise/cpus
+    echo 1000 > $T/osnoise/timerlat_period_us
+    echo timerlat > $T/current_tracer; echo 1 > $T/tracing_on
+    sleep "$DUR"
+    echo 0 > $T/tracing_on
+    awk '/^#/ {next}
+      / context / && / timer_latency / {
+        c = $0; sub(/^.*\[0*/, "", c); sub(/\].*$/, "", c); c += 0
+        for (i = 1; i < NF; i++) if ($i == "context") break
+        k = $(i+1); v = $(NF-1) / 1000
+        cnt[c, k]++; sum[c, k] += v; if (v > mx[c, k]) mx[c, k] = v; seen[c] = 1 }
+      END {
+        printf "%-4s %8s %9s %9s %8s %9s %9s\n", "CPU", "irq_n", "irq_avg", "irq_max", "thr_n", "thr_avg", "thr_max"
+        for (c = 0; c < 64; c++) if (seen[c])
+          printf "%-4d %8d %9.1f %9.1f %8d %9.1f %9.1f\n", c, cnt[c, "irq"], sum[c, "irq"] / (cnt[c, "irq"] + 0.0001), mx[c, "irq"], cnt[c, "thread"], sum[c, "thread"] / (cnt[c, "thread"] + 0.0001), mx[c, "thread"] }' $T/trace
+    echo "(microseconds; irq = timer IRQ handler kab chala, thr = timerlat thread kab jaaga)"
+    echo nop > $T/current_tracer
+  }
+
+  # timerlat 1 ms pe har CPU ki do lines likhta hai: ring buffer bada rakho taaki
+  # $DUR second ki saari lines bachi rahein (purani overwrite na hon).
+  echo $(( DUR * 200 + 1024 )) > $T/buffer_size_kb
+  echo "local timer IRQs (start): $(grep -i 'arch_timer' /proc/interrupts | head -1)"
+
+  echo; echo "===== [1/4] osnoise idle, ${DUR}s, cpus $CPUS ====="; osnoise_run
+  echo; echo "===== [2/4] timerlat idle, ${DUR}s, cpus $CPUS ====="; timerlat_run
+  load_start "$HK"
+  echo; echo "===== [3/4] osnoise + hackbench load (cpus ${HK:-sab}), ${DUR}s ====="; osnoise_run
+  echo; echo "===== [4/4] timerlat + hackbench load (cpus ${HK:-sab}), ${DUR}s ====="; timerlat_run
+  load_stop
+  echo "local timer IRQs (end):   $(grep -i 'arch_timer' /proc/interrupts | head -1)"
+  echo; echo "===== done ====="
+  sync
+  poweroff -f
+fi
+
 run_ct() {
   # -m: memory lock, -a $CPUS -t: $CPUS ke har CPU pe ek thread (us CPU pe pinned),
   # -p90: SCHED_FIFO 90, -i1000 -d0: har thread 1 ms interval, -q: sirf aakhri summary.
@@ -53,15 +156,9 @@ echo "===== [1/2] cyclictest idle, ${DUR}s ====="
 run_ct
 echo
 echo "===== [2/2] cyclictest + hackbench load, ${DUR}s ====="
-# Load apne alag process group mein (setsid), taaki baad mein loop aur
-# chal rahe hackbench processes ek saath band ho sakein.
-setsid sh -c 'while :; do hackbench -g 2 -l 200 >/dev/null 2>&1; done' &
-LOAD=$!
+load_start ""
 run_ct
-kill -TERM -"$LOAD" 2>/dev/null   # minus = poora process group (loop + hackbench)
-wait "$LOAD" 2>/dev/null
-n=0; while pidof hackbench >/dev/null && [ $n -lt 5 ]; do sleep 1; n=$((n+1)); done
-echo "load band (bache hackbench: $(pidof hackbench | wc -w))"
+load_stop
 echo
 echo "===== done ====="
 sync

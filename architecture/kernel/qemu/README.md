@@ -10,7 +10,9 @@ flowchart LR
     C --> F["run-qemu.sh<br/>QEMU virt"]
     E --> F
     F --> G["/init: cyclictest<br/>idle + hackbench load"]
+    F --> N["/init (zl.test=noise):<br/>osnoise + timerlat"]
     G --> H["qemu-boot.log"]
+    N --> H
 ```
 
 ## Files
@@ -20,8 +22,8 @@ flowchart LR
 | [`../config/zl-base.config`](../config/zl-base.config) | RT config fragment: `PREEMPT_RT`, `HZ_1000`, `NO_HZ_FULL`, `RCU_NOCB_CPU`, `CPU_ISOLATION`, osnoise/timerlat tracers, pstore, USB configfs |
 | [`build-kernel.sh`](build-kernel.sh) | zl-kernel shallow clone, defconfig + fragment merge, har option check, `Image` build |
 | [`build-initramfs.sh`](build-initramfs.sh) | busybox 1.36.1, rt-tests 2.5 (cyclictest, hackbench), libnuma 2.0.18 sab static arm64, phir `initramfs.cpio.gz` |
-| [`init`](init) | initramfs ka `/init`: RT check, cyclictest idle, phir cyclictest + hackbench load, phir poweroff |
-| [`run-qemu.sh`](run-qemu.sh) | `qemu-system-aarch64 -M virt`, arm64 host pe KVM, warna TCG; log `qemu-boot.log` mein |
+| [`init`](init) | initramfs ka `/init`: RT check, cyclictest idle, phir cyclictest + hackbench load, phir poweroff. `zl.test=noise` pe osnoise + timerlat |
+| [`run-qemu.sh`](run-qemu.sh) | `qemu-system-aarch64 -M virt`, arm64 host pe KVM, warna TCG; log `qemu-boot.log` mein. `ZL_ISOL` se RT cores ki boot line |
 | [`results/`](results/) | har run ka result, ek file ek din/badlaav ke liye |
 
 ## Ek baar setup (Ubuntu 22.04 / 24.04)
@@ -49,7 +51,37 @@ Kaam ke variables (sab optional):
 - `ZL_DUR=60`: har cyclictest run kitne second
 - `ZL_CPUS=2,3`: cyclictest sirf in CPUs pe (default: sab online CPUs, isolcpus wale bhi). `/init` khud `isolcpus` wale CPUs pe nahi chalta, isliye `init` cyclictest ko ye list `-a` se deta hai
 - `ZL_TEST=shell`: test ki jagah busybox shell (QEMU se bahar: `Ctrl-A` phir `X`)
-- `EXTRA="isolcpus=2,3 nohz_full=2,3 rcu_nocbs=2,3"`: kernel cmdline mein aur cheezein
+- `ZL_TEST=noise`: cyclictest ki jagah osnoise + timerlat (neeche dekho)
+- `ZL_ISOL=2-3`: ye CPUs RT ke liye alag. Script khud boot line banata hai: `isolcpus=managed_irq,domain,2-3 nohz_full=2-3 rcu_nocbs=2-3 irqaffinity=0,1` (housekeeping = baaki CPUs), aur `ZL_CPUS` default `ZL_ISOL` ho jata hai
+- `EXTRA="..."`: kernel cmdline mein aur cheezein
+
+## RT cores alag karna aur noise naapna
+
+```mermaid
+flowchart LR
+    subgraph HK["Housekeeping CPU 0-1"]
+        A["scheduler tick"]
+        B["IRQs (irqaffinity)"]
+        C["RCU callbacks (rcu_nocbs)"]
+        D["kworker, hackbench load"]
+    end
+    subgraph RT["RT CPU 2-3 (isolcpus, nohz_full)"]
+        E["sirf RT task<br/>(osnoise / timerlat thread)"]
+    end
+    HK -.->|"kaam nahi bhejte"| RT
+```
+
+```bash
+ZL_TEST=noise ZL_CPUS=2-3 ./run-qemu.sh   # baseline: koi isolation nahi, CPU 2-3 naapo
+ZL_TEST=noise ZL_ISOL=2-3 ./run-qemu.sh   # CPU 2-3 alag karke wahi test
+```
+
+`zl.test=noise` har test CPU pe 4 run karta hai (har ek `ZL_DUR` second): osnoise idle, timerlat idle, phir dono `hackbench` load ke saath. Load sirf housekeeping CPUs pe chalta hai (`taskset`, ya `zl.hk=0,1` se khud do), taaki dono boots mein load ek jagah ho.
+
+- **osnoise:** har test CPU pe ek kthread poora CPU leke ghoomta hai aur ginta hai kisne roka. `IRQ` aur `THREAD` column sabse kaam ke hain: isolated CPU pe ye lagbhag 0 hone chahiye. `noise_us` aur `HW` TCG mein bekaar hain (emulator ka time jump bhi "hardware noise" dikhta hai).
+- **timerlat:** har test CPU pe 1 ms ka timer; IRQ aur thread kitni der baad jaage. Ye kernel ke andar wala cyclictest hai. Asli number sirf KVM ya board/phone pe.
+
+Pehla result: [`results/2026-12-27-rt-cores-noise.md`](results/2026-12-27-rt-cores-noise.md). TCG mein bhi isolated CPU 2-3 pe IRQ 30 s mein ~29,000 se 2-6 aaye, aur doosre threads 182-951 se 2-4.
 
 ## Numbers ko kaise padhna hai
 
@@ -68,8 +100,8 @@ TCG run se sirf ye pata chalta hai:
 
 ## Aage kya
 
-1. RT cores alag: `EXTRA="isolcpus=2,3 nohz_full=2,3 rcu_nocbs=2,3" ZL_CPUS=2,3 ./run-qemu.sh`. `ZL_CPUS` ke bina bhi chalega, tab cyclictest sab CPUs naapta hai.
-2. osnoise/timerlat tracer chala ke dekho ki noise kahan se aata hai (`/sys/kernel/tracing`).
+1. ~~RT cores alag + osnoise/timerlat~~: ho gaya, upar dekho. Cyclictest bhi isolated CPUs pe: `ZL_ISOL=2-3 ./run-qemu.sh`.
+2. Asli number: arm64 KVM host ya Poco F1 pe wahi `ZL_ISOL` run.
 3. Har badlaav ke baad dobara naapo, aur result [`results/`](results/) mein nayi file mein likho.
 
 Wapas: [kernel/](../README.md)

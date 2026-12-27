@@ -8,7 +8,7 @@ zl-kernel mainline Linux ka fork hai (alag repo [`Araham7/zl-kernel`](https://gi
 - [`config/`](config/)
 - [`drivers/`](drivers/)
 - [`patches/`](patches/)
-- [`qemu/`](qemu/): laptop pe QEMU build, boot aur cyclictest
+- [`qemu/`](qemu/): laptop pe QEMU build, boot, cyclictest, aur RT cores ka osnoise/timerlat test
 - [`rtpm/`](rtpm/)
 - [`tracepoints/`](tracepoints/)
 
