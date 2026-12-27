@@ -42,6 +42,7 @@ flowchart TB
 | `zl-display` protocol v0 + `libzl-display` + pehla app (drawing demo) | ho gaya (QEMU TCG): touch->app->flip p50 12.6 ms, 301 touch app tak, 295 commits | [`protocol/`](protocol/README.md), [result](qemu/results/2026-12-27-zl-display-app.md) |
 | zl-ui toolkit v0 (`libzl-ui`): text, label, button, slider, toggle, column layout | ho gaya (QEMU TCG): Settings screen touch se chali, touch->app->flip p50 12.5 ms | [`ui/`](ui/README.md), [result](qemu/results/2026-12-27-zl-ui.md) | |
 | LVGL 9.6.1 zl-display ke app ki tarah (`zl-lvgl`) | ho gaya (QEMU TCG): slider, switch, button touch se; touch->app->flip p50 15.0 ms | [`lvgl/`](lvgl/README.md), [result](qemu/results/2026-12-27-lvgl.md) |
+| Boot splash: `--splash` logo pehle frame se, kernel console screen se hata | ho gaya (QEMU TCG): black -> logo -> app, koi flicker nahi | [result](qemu/results/2026-12-27-boot-splash.md), [logo](../../docs/logo.md) |
 | Wayland bridge (Qt/Flutter) | baaki (agla kadam, Araham se poochh ke) | |
 
 ## Folders

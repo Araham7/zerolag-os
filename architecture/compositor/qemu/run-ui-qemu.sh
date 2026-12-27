@@ -4,6 +4,9 @@
 # ZL_INPUT=touch (default) | tablet | mouse | none: QEMU mein kaunsa input device lagana.
 # ZL_MARGIN_US=5000: frame scheduler vblank se kitna pehle jaage (0 = band). ZL_RT_PRIO=80 ZL_CPU=1: SCHED_FIFO + CPU pin.
 # ZL_APP=demo | ui | lvgl: compositor --server ke saath; demo = zl-display-demo (drawing), ui = zl-ui-demo (Settings), lvgl = zl-lvgl (LVGL Settings).
+# ZL_SPLASH=1 (ZL_APP ho to default): boot logo, aur kernel ka text console screen pe nahi (fbcon=map:9), taaki
+#   boot pe kaali screen se seedha logo aaye. 0 = purana tareeka.
+# ZL_BOOTSHOTS=DIR: QEMU shuru hote hi har 0.2 s screen ki tasveer DIR mein (flicker check ke liye).
 # ZL_INPUT_TEST=1: send-input.py se nakli touch/mouse bhejo aur latency naapo.
 # Laptop pe khud dekhna ho:  ZL_VIEW=1 ./run-ui-qemu.sh  (QEMU ki window khulegi, mouse se chalao)
 set -euo pipefail
@@ -14,7 +17,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ZL_FRAMES="${ZL_FRAMES:-300}"; ZL_HOLD="${ZL_HOLD:-0}"
 ZL_SHOT="${ZL_SHOT:-}"; ZL_VIEW="${ZL_VIEW:-0}"
 ZL_MARGIN_US="${ZL_MARGIN_US:-5000}"; ZL_RT_PRIO="${ZL_RT_PRIO:-0}"; ZL_CPU="${ZL_CPU:--1}"
-ZL_APP="${ZL_APP:-}"; ZL_INPUT="${ZL_INPUT:-touch}"; ZL_INPUT_TEST="${ZL_INPUT_TEST:-0}"
+ZL_APP="${ZL_APP:-}"; ZL_SPLASH="${ZL_SPLASH:-$([ -n "${ZL_APP:-}" ] && echo 1 || echo 0)}"; ZL_BOOTSHOTS="${ZL_BOOTSHOTS:-}"; ZL_INPUT="${ZL_INPUT:-touch}"; ZL_INPUT_TEST="${ZL_INPUT_TEST:-0}"
 [ -n "$ZL_SHOT" ] && [ "$ZL_HOLD" = 0 ] && ZL_HOLD=6
 MON="$WORK/qemu-ui.mon"; QMP="$WORK/qemu-ui.qmp"
 rm -f "$MON" "$QMP" "$WORK/qemu-ui.log" "$WORK/shot.ppm"
@@ -37,6 +40,32 @@ fi
 if [ "$(uname -m)" = aarch64 ] && [ -w /dev/kvm ]; then ACCEL=(-accel kvm -cpu host); else ACCEL=(-accel tcg,thread=multi -cpu max); fi
 DISPLAY_OPT=(-display none); [ "$ZL_VIEW" = 1 ] && DISPLAY_OPT=(-display gtk)
 
+SPLASH_ARGS=""
+# fbcon=map:9: kernel ka text console kisi aise framebuffer pe jo hai hi nahi, isliye screen pe
+# koi text/penguin nahi aata. vt.global_cursor_default=0: cursor bhi nahi. Serial log waise hi chalta hai.
+[ "$ZL_SPLASH" = 1 ] && SPLASH_ARGS="fbcon=map:9 vt.global_cursor_default=0 logo.nologo zl.splash=1"
+
+if [ -n "$ZL_BOOTSHOTS" ]; then
+  mkdir -p "$ZL_BOOTSHOTS"; rm -f "$ZL_BOOTSHOTS"/frame-*.ppm
+  python3 - "$MON" "$ZL_BOOTSHOTS" "$WORK/qemu-ui.log" <<'PY' &
+import os, socket, sys, time
+mon, out, log = sys.argv[1:4]
+for _ in range(100):
+    if os.path.exists(mon): break
+    time.sleep(0.05)
+s = socket.socket(socket.AF_UNIX); s.connect(mon); s.setblocking(False)
+t0 = time.time(); i = 0
+while time.time() - t0 < 30:
+    s.sendall(f"screendump {out}/frame-{i:03d}.ppm\n".encode())
+    try: s.recv(65536)
+    except BlockingIOError: pass
+    i += 1; time.sleep(0.2)
+    try:
+        if "ZL-COMP-OK" in open(log, errors="ignore").read(): break
+    except FileNotFoundError: pass
+PY
+fi
+
 if [ -n "$ZL_SHOT" ]; then
   ( # flip summary dikhne ke baad screendump
     for _ in $(seq 1 600); do grep -q "^ZL-COMP-OK" "$WORK/qemu-ui.log" 2>/dev/null && break; sleep 0.5; done
@@ -51,7 +80,7 @@ fi
 
 qemu-system-aarch64 -M virt "${ACCEL[@]}" -smp 2 -m 1024 \
   -kernel "$IMAGE" -initrd "$INITRD" \
-  -append "console=ttyAMA0 zl.frames=$ZL_FRAMES zl.hold=$ZL_HOLD zl.margin_us=$ZL_MARGIN_US zl.rt_prio=$ZL_RT_PRIO zl.cpu=$ZL_CPU${ZL_APP:+ zl.app=$ZL_APP}" \
+  -append "console=ttyAMA0 zl.frames=$ZL_FRAMES zl.hold=$ZL_HOLD zl.margin_us=$ZL_MARGIN_US zl.rt_prio=$ZL_RT_PRIO zl.cpu=$ZL_CPU${ZL_APP:+ zl.app=$ZL_APP} $SPLASH_ARGS" \
   -device virtio-gpu-pci "${INPUT_DEV[@]}" "${DISPLAY_OPT[@]}" \
   -serial stdio -monitor "unix:$MON,server,nowait" -qmp "unix:$QMP,server,nowait" -no-reboot 2>&1 | tee "$WORK/qemu-ui.log"
 wait

@@ -2,17 +2,18 @@
 # QEMU ka PID 1, sirf UI test ke liye. Ye zl-init nahi hai, bas zl-compositor chala ke band karta hai.
 mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev
 mkdir -p /run; mount -t tmpfs run /run
-FRAMES=300; HOLD=0; MARGIN=5000; RTPRIO=0; CPU=-1; APP=
+FRAMES=300; HOLD=0; MARGIN=5000; RTPRIO=0; CPU=-1; APP=; SPLASH=0
 for w in $(cat /proc/cmdline); do
   case "$w" in
     zl.frames=*) FRAMES=${w#*=} ;; zl.hold=*) HOLD=${w#*=} ;;
-    zl.app=*) APP=${w#*=} ;;
+    zl.app=*) APP=${w#*=} ;; zl.splash=*) SPLASH=${w#*=} ;;
     zl.margin_us=*) MARGIN=${w#*=} ;; zl.rt_prio=*) RTPRIO=${w#*=} ;; zl.cpu=*) CPU=${w#*=} ;;
   esac
 done
 echo "== zl-ui test: kernel $(uname -r)"
 ls /dev/dri/ 2>/dev/null || echo "!! /dev/dri nahi (kernel mein virtio-gpu on hai?)"
 ARGS="--frames $FRAMES --hold $HOLD --margin-us $MARGIN --rt-prio $RTPRIO --cpu $CPU"
+[ "$SPLASH" = 1 ] && ARGS="$ARGS --splash /usr/share/zl/splash.ppm"
 APPBIN=
 [ "$APP" = demo ] && APPBIN=zl-display-demo
 [ "$APP" = ui ] && APPBIN=zl-ui-demo

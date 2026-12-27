@@ -45,6 +45,10 @@ if [ -f "$WORK/src/lvgl-${LVGL_VER:-9.6.1}/lvgl.h" ]; then
 else
   echo ">> LVGL source nahi mila, zl-lvgl chhod diya (../lvgl/fetch-lvgl.sh chalao)"
 fi
+# Boot splash: repo ka logo (assets/logo) 320x320, kaale background pe, P6 PPM mein
+mkdir -p "$ROOT/usr/share/zl"
+convert "$HERE/../../../assets/logo/zerolag-os-logo-512.png" -resize 320x320 -background black -flatten \
+  -depth 8 "ppm:$ROOT/usr/share/zl/splash.ppm"
 install -m 755 "$HERE/init" "$ROOT/init"
 ( cd "$ROOT" && find . | cpio -o -H newc --quiet | gzip -9 > "$WORK/initramfs-ui.cpio.gz" )
 ls -lh "$WORK/initramfs-ui.cpio.gz"

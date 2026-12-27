@@ -12,6 +12,7 @@
  *   --rt-prio:   SCHED_FIFO priority (1-99), 0 = normal scheduling (default)
  *   --cpu:       is CPU pe pin karo (jaise RT core)
  *   --server:    apps ke liye socket kholo; compositor ki apni test window nahi banti
+ *   --splash F:  boot logo (P6 PPM file), kaale background ke beech mein, pehle hi frame se
  * Output: har 60 frame pe ek line, aakhir mein flip summary + "ZL-COMP-OK", input aaya ho to
  *         "ZL-INPUT-OK", aur app ne touch ka jawab diya ho to app latency + "ZL-DISPLAY-OK".
  */
@@ -115,6 +116,37 @@ static void draw_background(struct zl_image *im)
 	}
 }
 
+/* Boot splash: P6 PPM (sabse seedha image format: "P6 w h 255" + RGB bytes) padh ke
+ * kaale background ke theek beech mein. Kernel ke baad screen kaali rehti hai, aur
+ * compositor ka pehla hi frame ye logo hai, beech mein koi aur tasveer nahi. */
+static int draw_splash(struct zl_image *im, const char *path)
+{
+	FILE *f = fopen(path, "rb");
+	if (!f) { perror("zl-compositor: splash"); return -1; }
+	int w = 0, h = 0, max = 0;
+	if (fscanf(f, "P6 %d %d %d", &w, &h, &max) != 3 || w <= 0 || h <= 0 || w > 4096 || h > 4096 || max != 255 ||
+	    fgetc(f) == EOF) {
+		fprintf(stderr, "zl-compositor: %s sahi P6 PPM nahi\n", path); fclose(f); return -1;
+	}
+	unsigned char *rgb = malloc((size_t)w * h * 3);
+	if (!rgb || fread(rgb, 3, (size_t)w * h, f) != (size_t)w * h) {
+		fprintf(stderr, "zl-compositor: %s adhoora\n", path); free(rgb); fclose(f); return -1;
+	}
+	fclose(f);
+	for (uint32_t y = 0; y < im->h; y++) memset(im->px + (uint64_t)y * im->stride, 0, (size_t)im->w * 4);
+	int x0 = ((int)im->w - w) / 2, y0 = ((int)im->h - h) / 2;
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) {
+			int sx = x0 + x, sy = y0 + y;
+			if (sx < 0 || sy < 0 || sx >= (int)im->w || sy >= (int)im->h) continue;
+			const unsigned char *p = rgb + ((size_t)y * w + x) * 3;
+			im->px[(uint64_t)sy * im->stride + sx] = (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+		}
+	free(rgb);
+	printf("zl-compositor: splash %dx%d (%s)\n", w, h, path);
+	return 0;
+}
+
 /* Compositor ki apni test window (jab --server nahi). */
 static void draw_test_window(struct zl_image *im)
 {
@@ -177,7 +209,7 @@ static void forward_input(void *ctx, const struct zl_pointer *p)
 int main(int argc, char **argv)
 {
 	unsigned frames = 300; int hold = 0, use_input = 1, rt_prio = 0, cpu = -1, serve = 0;
-	long margin_us = 5000; const char *card = NULL, *sock = NULL;
+	long margin_us = 5000; const char *card = NULL, *sock = NULL, *splash = NULL;
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = (unsigned)atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--hold") && i + 1 < argc) hold = atoi(argv[++i]);
@@ -188,9 +220,10 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--cpu") && i + 1 < argc) cpu = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--server")) serve = 1;
 		else if (!strcmp(argv[i], "--socket") && i + 1 < argc) { sock = argv[++i]; serve = 1; }
+		else if (!strcmp(argv[i], "--splash") && i + 1 < argc) splash = argv[++i];
 		else {
 			fprintf(stderr, "use: %s [--frames N] [--hold SEC] [--card PATH] [--no-input] "
-			                "[--margin-us US] [--rt-prio P] [--cpu N] [--server] [--socket PATH]\n", argv[0]);
+			                "[--margin-us US] [--rt-prio P] [--cpu N] [--server] [--socket PATH] [--splash FILE.ppm]\n", argv[0]);
 			return 2;
 		}
 	}
@@ -220,8 +253,10 @@ int main(int argc, char **argv)
 	struct zl_image scene = { malloc((size_t)k.w * k.h * 4), k.w, k.h, k.w };
 	uint64_t *lat = calloc(frames + 1, sizeof *lat), *app_lat = calloc(4 * (frames + 1), sizeof *app_lat);
 	if (!base.px || !scene.px || !lat || !app_lat) { fprintf(stderr, "zl-compositor: memory\n"); return 1; }
-	draw_background(&base);
-	if (!serve) draw_test_window(&base);
+	if (!splash || draw_splash(&base, splash)) {
+		draw_background(&base);
+		if (!serve) draw_test_window(&base);
+	}
 	memcpy(scene.px, base.px, (size_t)k.w * k.h * 4);
 	for (int bi = 0; bi < ZL_NBUF; bi++) mark(bi, 0, 0, (int)k.w, (int)k.h);
 
@@ -244,7 +279,7 @@ int main(int argc, char **argv)
 	/* Pehla frame: modeset. */
 	struct zl_image b0 = as_image(&k, 0);
 	restore(&k, 0, &scene);
-	if (!serve) draw_bar(&b0, 0, 0);
+	if (!serve && !splash) draw_bar(&b0, 0, 0);
 	if (zl_kms_modeset(&k, 0)) { zl_kms_close(&k); return 1; }
 
 	uint64_t prev = 0, first = 0, sum = 0, maxd = 0, mind = ~0ull, max_render = 0;
@@ -314,7 +349,7 @@ int main(int argc, char **argv)
 		if (have_srv) zl_server_frame_begin(&srv);
 		struct zl_image bb = as_image(&k, back);
 		restore(&k, back, &scene);
-		if (!serve) draw_bar(&bb, back, f + 1);
+		if (!serve && !splash) draw_bar(&bb, back, f + 1);
 		if (show_ptr) draw_pointer(&bb, back, &in.ptr);
 		uint64_t render = zl_now_ns() - t0;
 		if (render > max_render) max_render = render;
