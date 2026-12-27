@@ -102,7 +102,10 @@ NETD="$HERE/../../services/net"; NETSRC="$NETD/src/zl_netd.c $NETD/src/nl.c $NET
 "${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -I"$NETD/include" "$NETD/tests/zl-net-test.c" $NETSRC -o "$ROOT/usr/bin/zl-net-test"
 "${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -I"$NETD/include" "$NETD/tests/zl-wifi-test.c" $NETSRC -o "$ROOT/usr/bin/zl-wifi-test"
 "${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -I"$NETD/include" "$NETD/tests/zl-wpa-test.c" "$NETD/src/wpa.c" "$NETD/src/wpa_crypto.c" -o "$ROOT/usr/bin/zl-wpa-test"
-"${CC_PREFIX}strip" "$ROOT/usr/bin/zl-netd" "$ROOT/usr/bin/zl-net" "$ROOT/usr/bin/zl-net-test" "$ROOT/usr/bin/zl-wifi-test" "$ROOT/usr/bin/zl-wpa-test"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -I"$NETD/include" "$NETD/zl-btd.c" "$NETD/src/zl_btd.c" -o "$ROOT/usr/bin/zl-btd"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -I"$NETD/include" "$NETD/zl-bt.c" "$NETD/src/zl_btd.c" -o "$ROOT/usr/bin/zl-bt"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread -I"$NETD/include" "$NETD/tests/zl-bt-test.c" "$NETD/src/zl_btd.c" -o "$ROOT/usr/bin/zl-bt-test"
+"${CC_PREFIX}strip" "$ROOT/usr/bin/zl-netd" "$ROOT/usr/bin/zl-net" "$ROOT/usr/bin/zl-net-test" "$ROOT/usr/bin/zl-wifi-test" "$ROOT/usr/bin/zl-wpa-test" "$ROOT/usr/bin/zl-btd" "$ROOT/usr/bin/zl-bt" "$ROOT/usr/bin/zl-bt-test"
 cp "$HERE/../../boards/sim/hwmap.toml" "$ROOT/etc/zl/hwmap.toml"
 # zl-trace (architecture/tools/zl-trace/): kernel ftrace + userspace events, Perfetto JSON
 "${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -I"$TRACE/include" "$TRACE/zl-trace.c" -o "$ROOT/usr/bin/zl-trace"

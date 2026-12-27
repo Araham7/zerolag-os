@@ -32,6 +32,7 @@
 #                                  ZL_ISOL=2-3 ZL_ISOL_DOMAIN=0 ke saath
 #   zl.test=net                 -> zl-netd: zl-net-test (veth + test ka DHCP server), phir asli virtio NIC pe
 #                                  QEMU ka DHCP. Test kernel (VETH) aur ZL_NET=1 chahiye.
+#   zl.test=bt                  -> zl-btd: nakli Bluetooth controller (/dev/vhci) pe zl-bt-test. Test kernel chahiye.
 #   zl.test=gpio                -> zl-hwd ka gpiod backend, nakli GPIO chip (gpio-sim) pe: zl-gpio-test.
 #                                  Test kernel chahiye: IMAGE=$WORK/build-arm64-test/... (config/zl-test.config)
 #   zl.hkfix=1                  -> partition ke baad unbound kernel threads aur workqueue ko
@@ -455,6 +456,16 @@ if [ "$TEST" = net ]; then
   echo "-- band ke baad zl-netd ka address: $(grep -c . /proc/net/route) route lines (header 1)"
   echo; echo "kernel WARN/BUG: $(dmesg | grep -cE 'WARNING:|BUG:|lockup')"
   dmesg | grep -E 'WARNING:|BUG:' | head -5
+  echo; echo "===== done ====="
+  sync
+  poweroff -f
+fi
+
+if [ "$TEST" = bt ]; then
+  echo "===== zl.test=bt: zl-btd, nakli Bluetooth controller (vhci) ====="
+  zl-bt-test require; echo "(exit $?)"
+  echo; echo "kernel WARN/BUG: $(dmesg | grep -cE 'WARNING:|BUG:|lockup')"
+  dmesg | grep -E 'WARNING:|BUG:|Bluetooth: hci' | head -10
   echo; echo "===== done ====="
   sync
   poweroff -f

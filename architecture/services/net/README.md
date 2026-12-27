@@ -1,8 +1,8 @@
-# services/net/: zl-netd (network manager)
+# services/net/: zl-netd (network manager) aur zl-btd (Bluetooth)
 
 zl-netd ZeroLag ka chhota network manager hai: interfaces ko up karna, DHCP se IP lena, gateway aur DNS lagana, aur cable/WiFi jaane-aane pe sab theek rakhna. Kernel se seedha rtnetlink (bina libnl), apna DHCPv4 client, ek hi thread. Ye housekeeping CPUs pe chalta hai, RT CPUs pe kabhi nahi: network ka IRQ bhi housekeeping pe (`irqaffinity`), taaki network ka kaam audio/touch ko na chhue.
 
-**Abhi kya bana hai (2026-12-27):** wired, virtio aur USB ethernet (naya interface aaye to khud sambhal leta hai), aur WiFi: kernel ke nl80211 se seedha (bina libnl), scan, khule aur password wale (WPA2-PSK) network se judna, chhoote to khud phir judna. WPA2 ka 4-way handshake aur uski crypto apni (bina wpa_supplicant, bina OpenSSL). Bluetooth aage, isi daemon mein. Phone ka WiFi chip: SDM845 pe WCN3990, mainline ath10k driver, firmware chahiye.
+**Abhi kya bana hai (2026-12-27):** wired, virtio aur USB ethernet (naya interface aaye to khud sambhal leta hai), aur WiFi: kernel ke nl80211 se seedha (bina libnl), scan, khule aur password wale (WPA2-PSK) network se judna, chhoote to khud phir judna. WPA2 ka 4-way handshake aur uski crypto apni (bina wpa_supplicant, bina OpenSSL). Bluetooth alag chhote daemon `zl-btd` mein (neeche). Phone ka WiFi chip: SDM845 pe WCN3990, mainline ath10k driver, firmware chahiye.
 
 ```mermaid
 stateDiagram-v2
@@ -36,6 +36,8 @@ stateDiagram-v2
 | [`src/client.c`](src/client.c), [`zl-net.c`](zl-net.c) | control socket ka client aur `zl-net` CLI |
 | [`tests/zl-net-test.c`](tests/zl-net-test.c) | 10 tests: alag network namespace, veth jodi, test ka apna DHCP server |
 | [`tests/zl-wifi-test.c`](tests/zl-wifi-test.c) | 12 tests: nakli WiFi radios (mac80211_hwsim), doosre radio pe test ka chhota AP (bina hostapd), pehle khula phir WPA2 |
+| [`include/zl_bt.h`](include/zl_bt.h), [`src/zl_btd.c`](src/zl_btd.c), [`zl-bt.c`](zl-bt.c) | zl-btd: Bluetooth mgmt interface, control socket, CLI |
+| [`tests/zl-bt-test.c`](tests/zl-bt-test.c) | 10 tests: nakli Bluetooth controller (`/dev/vhci`), test hi controller ka firmware |
 | [`tests/zl-wpa-test.c`](tests/zl-wpa-test.c) | 18 tests: crypto ke standard test vectors (FIPS 180-4, RFC 2202, RFC 6070, 802.11i, FIPS-197, RFC 3394), handshake, galat password, replay, kharab frames |
 
 ## Chalana
@@ -109,14 +111,39 @@ sequenceDiagram
 - **zl-netd band:** apne lagaye address aur route hata deta hai.
 - **DNS:** `/run/zl/resolv.conf` (saare bound interfaces ke servers, ek baar). `/etc/resolv.conf` ko us file ka symlink banao.
 
+## Bluetooth: zl-btd
+
+zl-btd kernel ke Bluetooth management interface (`HCI_CHANNEL_CONTROL`, wahi jo BlueZ ka bluetoothd use karta hai) se seedha baat karta hai, bina BlueZ. Controller (HCI), L2CAP aur pairing ka bhaari kaam kernel karta hai; zl-btd policy aur halat rakhta hai. Phone pe WCN3990 ka Bluetooth hissa kernel ke `hci_qca` driver se aata hai aur wahi interface bolta hai.
+
+```mermaid
+flowchart LR
+    CLI["zl-bt / settings"] -->|"/run/zl/bt.sock"| BTD["zl-btd"]
+    BTD <-->|"mgmt: power, naam, scan,<br/>device mila, controller aaya/gaya"| K["kernel Bluetooth<br/>(HCI, L2CAP, SMP)"]
+    K <-->|"HCI commands/events"| C["controller<br/>(phone: WCN3990; test: /dev/vhci)"]
+```
+
+```sh
+zl-btd [--power] [--name "ZeroLag phone"]   # controller aate hi power + naam (dobara aaye tab bhi)
+zl-bt                                       # halat + mile hue devices
+zl-bt power on|off | name NAAM | discoverable on|off | scan | scan-stop   # root
+```
+
+- Halat (`/run/zl/bt`): `controller hci0 addr ... powered connectable discoverable bredr le scanning name ... devices N` aur har device: `device ADDR rssi R class C name NAAM` (rssi 127 = controller ne nahi bataya).
+- Scan (BR/EDR inquiry): naam pata na ho to kernel se naam poochhwata hai (`CONFIRM_NAME`), isliye list mein naam aur class dono.
+- Controller hat jaaye (USB nikla, firmware crash) to `controller none`; wapas aaye to zl-btd khud power aur naam lagata hai.
+- Ijazat: `STATUS`/`DEVICES` sab; badlaav sirf root.
+- **Aage:** pairing (SSP, kernel ka SMP), audio (A2DP/HFP, zl-audiod ke saath), BLE scan/advertise.
+
 ## Test
 
 ```sh
 make test      # root chahiye: network namespace + veth
 ```
 
+zl-bt-test: test khud nakli controller ka "firmware" hai (`/dev/vhci`): kernel ke HCI commands ka jawab deta hai aur scan pe do nakli devices dikhata hai. Sirf QEMU (test kernel, `zl.test=bt`), 10/10.
+
 PC aur QEMU arm64 (test kernel, `zl.test=net`, `ZL_NET=1`): zl-net-test 10/10, aur QEMU ke asli virtio NIC pe QEMU ke DHCP se 10.0.2.15 mila. zl-wpa-test 18/18 PC aur QEMU pe. zl-wifi-test 12/12 sirf QEMU mein (nakli radios test kernel mein hain, PC pe SKIP). [result](../../kernel/qemu/results/2026-12-27-zl-netd.md)
 
-**Aage:** WPA3 (SAE), Bluetooth (HCI), IPv6 (SLAAC), aur kaunsa interface pehle (WiFi vs mobile data) ka policy.
+**Aage:** WPA3 (SAE), Bluetooth pairing aur audio, IPv6 (SLAAC), aur kaunsa interface pehle (WiFi vs mobile data) ka policy.
 
 Wapas: [architecture/](../../README.md)
