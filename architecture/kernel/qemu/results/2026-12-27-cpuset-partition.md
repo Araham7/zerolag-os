@@ -79,7 +79,7 @@ CPU 2 pe shor (busy loop + budget se zyada maangne wala DL task) ke waqt CPU 3 k
 ## Aage
 
 1. KVM/phone pe yahi `zl.test=part` run: CPU 2 pe shor ke waqt CPU 3 ke audio pe 0 miss aata hai ya nahi.
-2. `isolcpus=domain` hataane ke baad boot se partition banne tak ke beech, aur `root` partition mein unbound kthreads/workqueue RT CPU pe aate hain ya nahi: osnoise test (`zl.test=noise`) partition ke saath.
+2. ~~Partition ke saath noise, unbound kthreads/workqueue~~: ho gaya, [partition noise result](2026-12-27-partition-noise.md). Aate hain; boot script (`zl.hkfix=1`) se unhe housekeeping pe bheja.
 3. Ek DL task + RT (FIFO) IRQ thread saath: audio driver ka IRQ thread FIFO pe, consumer DL pe, ek hi CPU pe.
 
 ## Raw output: R2 (`ZL_TEST=part ZL_ISOL=2-3 ZL_ISOL_DOMAIN=0 ZL_DUR=20`)

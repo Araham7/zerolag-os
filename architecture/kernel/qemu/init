@@ -14,7 +14,10 @@
 #   zl.dlspec=a:2000:10000:10000:1500,b:...  -> dl test ke tasks (name:runtime:deadline:period:work, us)
 #   zl.test=part                -> har RT CPU ka apna cpuset partition (apna root domain, apna DL
 #                                  hisaab): per-CPU admission, ek CPU pe pin, ek CPU ka load doosre pe
-#   zl.part=root                -> part test ka partition type: root (default) ya isolated
+#   zl.part=root                -> part test ka partition type: root (default) ya isolated.
+#                                  noise test mein bhi diya to pehle har RT CPU ka partition banta hai
+#   zl.hkfix=1                  -> partition ke baad unbound kernel threads aur workqueue ko
+#                                  housekeeping CPUs pe bhejo (noise aur part test)
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev 2>/dev/null
@@ -23,7 +26,7 @@ mkdir -p /dev/shm && mount -t tmpfs shm /dev/shm   # cyclictest ko shm_open chah
 mount -t debugfs none /sys/kernel/debug 2>/dev/null
 mount -t tracefs none /sys/kernel/tracing 2>/dev/null
 
-TEST=baseline; DUR=30; CPUS=; HK=; PART=root
+TEST=baseline; DUR=30; CPUS=; HK=; PART=; HKFIX=0
 DLSPEC=audio1:2000:10000:10000:1500,audio2:2000:10000:10000:1500,touch:300:1000:1000:200
 for a in $(cat /proc/cmdline); do
   case "$a" in
@@ -33,6 +36,7 @@ for a in $(cat /proc/cmdline); do
     zl.hk=*)   HK="${a#zl.hk=}";;
     zl.dlspec=*) DLSPEC="${a#zl.dlspec=}";;
     zl.part=*) PART="${a#zl.part=}";;
+    zl.hkfix=*) HKFIX="${a#zl.hkfix=}";;
   esac
 done
 # /init khud housekeeping CPUs pe chalta hai (isolcpus wale CPU uske mask mein nahi hote),
@@ -87,6 +91,52 @@ hk_default() {
     case "$want" in *" $c "*) ;; *) echo "$c";; esac; done | tr '\n' ',' | sed 's/,$//')
 }
 
+# ---- cpuset partition helpers (part aur noise test) ----
+CG=/sys/fs/cgroup
+# har RT CPU ka apna cgroup v2 cpuset partition: zl-rt<N>, cpuset.cpus = N, partition = $1
+part_make() {
+  mkdir -p $CG && mount -t cgroup2 none $CG 2>/dev/null
+  echo +cpuset > $CG/cgroup.subtree_control
+  for c in $(cpulist "$CPUS"); do
+    mkdir -p $CG/zl-rt$c
+    echo $c > $CG/zl-rt$c/cpuset.cpus
+    echo $1 > $CG/zl-rt$c/cpuset.cpus.partition 2>/dev/null || echo "!! zl-rt$c: partition likhna mana"
+    echo "zl-rt$c: cpus=$(cat $CG/zl-rt$c/cpuset.cpus.effective) partition=$(cat $CG/zl-rt$c/cpuset.cpus.partition)"
+  done
+  echo "root cgroup: cpus.effective=$(cat $CG/cpuset.cpus.effective) cpus.isolated=$(cat $CG/cpuset.cpus.isolated 2>/dev/null)"
+}
+# RT CPUs pe kaun kernel thread ja sakta hai: per-CPU kthreads (ek hi CPU) chhod ke,
+# jinki allowed list mein koi RT CPU ho. Aur unbound workqueue ka cpumask.
+kt_report() {
+  rt=" $(cpulist "$CPUS" | tr '\n' ' ') "; n=0; names=
+  for d in /proc/[0-9]*; do
+    [ "$(awk '/^PPid:/{print $2}' $d/status 2>/dev/null)" = 2 ] || continue
+    al=$(awk '/^Cpus_allowed_list:/{print $2}' $d/status)
+    case "$al" in *[-,]*) ;; *) continue;; esac
+    hit=0; for c in $(cpulist "$al"); do case "$rt" in *" $c "*) hit=1;; esac; done
+    [ $hit = 1 ] || continue
+    n=$((n+1)); names="$names $(awk '/^Name:/{print $2}' $d/status)($al)"
+  done
+  echo "unbound kernel threads jo RT CPUs ($CPUS) pe ja sakte: $n"
+  [ $n = 0 ] || echo "  $(echo $names | tr ' ' '\n' | sed 's/[0-9]*(/(/' | sort | uniq -c | tr '\n' ' ' | tr -s ' ')"
+  echo "unbound workqueue cpumask: $(cat /sys/devices/virtual/workqueue/cpumask 2>/dev/null)"
+}
+# zl.hkfix=1: unbound workqueue + unbound kthreads housekeeping CPUs pe
+hk_fix() {
+  m=0; for c in $(cpulist "$HK"); do m=$((m | (1 << c))); done
+  printf '%x\n' $m > /sys/devices/virtual/workqueue/cpumask 2>/dev/null || echo "!! workqueue cpumask likhna mana"
+  rt=" $(cpulist "$CPUS" | tr '\n' ' ') "; ok=0; bad=0
+  for d in /proc/[0-9]*; do
+    [ "$(awk '/^PPid:/{print $2}' $d/status 2>/dev/null)" = 2 ] || continue
+    al=$(awk '/^Cpus_allowed_list:/{print $2}' $d/status)
+    case "$al" in *[-,]*) ;; *) continue;; esac
+    if taskset -pc "$HK" ${d#/proc/} >/dev/null 2>&1; then ok=$((ok+1)); else bad=$((bad+1)); fi
+  done
+  # IRQs (aur unke threaded handler) bhi housekeeping pe; managed IRQs mana karte hain, wo theek hai
+  iq=0; for f in /proc/irq/[0-9]*/smp_affinity_list; do echo "$HK" > $f 2>/dev/null && iq=$((iq+1)); done
+  echo "hk_fix: workqueue cpumask=$(cat /sys/devices/virtual/workqueue/cpumask), kthreads housekeeping pe bheje: $ok, mana: $bad, IRQs bheje: $iq"
+}
+
 if [ "$TEST" = dl ]; then
   hk_default
   SPECS=$(echo "$DLSPEC" | tr ',' ' ')
@@ -129,9 +179,7 @@ if [ "$TEST" = part ]; then
   # (admission) root domain ke hisaab se hoti hai. To har CPU ka apna DL hisaab.
   hk_default
   SPECS=$(echo "$DLSPEC" | tr ',' ' ')
-  CG=/sys/fs/cgroup
-  mkdir -p $CG && mount -t cgroup2 none $CG
-  echo +cpuset > $CG/cgroup.subtree_control
+  PART=${PART:-root}
   RTL=$(cpulist "$CPUS" | tr '\n' ' ')
   A=$(echo $RTL | cut -d' ' -f1); B=$(echo $RTL | cut -d' ' -f2)
   echo "partition type: $PART, RT CPUs: $RTL, housekeeping: ${HK:-sab}"
@@ -149,13 +197,9 @@ if [ "$TEST" = part ]; then
   echo; echo "===== [0/6] DL hisaab partition se pehle ====="
   dlbw
   echo; echo "===== [1/6] partition banana ====="
-  for c in $RTL; do
-    mkdir -p $CG/zl-rt$c
-    echo $c > $CG/zl-rt$c/cpuset.cpus
-    echo $PART > $CG/zl-rt$c/cpuset.cpus.partition 2>/dev/null || echo "!! zl-rt$c: partition likhna mana"
-    echo "zl-rt$c: cpus=$(cat $CG/zl-rt$c/cpuset.cpus.effective) partition=$(cat $CG/zl-rt$c/cpuset.cpus.partition)"
-  done
-  echo "root cgroup: cpus.effective=$(cat $CG/cpuset.cpus.effective) cpus.isolated=$(cat $CG/cpuset.cpus.isolated 2>/dev/null)"
+  part_make $PART
+  [ "$HKFIX" = 1 ] && hk_fix
+  kt_report
   echo "DL hisaab partition ke baad:"; dlbw
 
   echo; echo "===== [2/6] admission har CPU pe alag: 2 ms / 10 ms tasks ====="
@@ -199,7 +243,17 @@ fi
 if [ "$TEST" = noise ]; then
   T=/sys/kernel/tracing
   hk_default
-  echo "load cpus (hackbench): ${HK:-sab}"
+  LOADCPUS="$HK"
+  if [ -n "$PART" ]; then
+    # Partition mode: RT CPUs ka alagaav boot line ke "domain" se nahi, cpuset se.
+    # Load ko taskset se nahi baandha: cpuset khud user tasks ko RT CPUs se door rakhe, ye bhi test.
+    echo; echo "===== [0/4] har RT CPU ka $PART partition ====="
+    part_make $PART
+    [ "$HKFIX" = 1 ] && hk_fix
+    kt_report
+    LOADCPUS=
+  fi
+  echo "load cpus (hackbench): ${LOADCPUS:-sab, cpuset ke hisaab se}"
 
   # osnoise: har test CPU pe ek kthread 1 s period mein poora 1 s CPU pe ghoomta hai
   # aur jo bhi use rokta hai (IRQ, softirq, doosra thread, hardware) wo "noise" hai.
@@ -255,10 +309,13 @@ if [ "$TEST" = noise ]; then
 
   echo; echo "===== [1/4] osnoise idle, ${DUR}s, cpus $CPUS ====="; osnoise_run
   echo; echo "===== [2/4] timerlat idle, ${DUR}s, cpus $CPUS ====="; timerlat_run
-  load_start "$HK"
-  echo; echo "===== [3/4] osnoise + hackbench load (cpus ${HK:-sab}), ${DUR}s ====="; osnoise_run
-  echo; echo "===== [4/4] timerlat + hackbench load (cpus ${HK:-sab}), ${DUR}s ====="; timerlat_run
+  load_start "$LOADCPUS"
+  sleep 2; [ -n "$PART" ] && echo "hackbench kis CPU pe chal sakta: $(for p in $(pidof hackbench); do awk '/^Cpus_allowed_list:/{print $2}' /proc/$p/status; done 2>/dev/null | sort | uniq -c | tr '\n' ' ')"
+  echo; echo "===== [3/4] osnoise + hackbench load (cpus ${LOADCPUS:-sab}), ${DUR}s ====="; osnoise_run
+  echo; echo "===== [4/4] timerlat + hackbench load (cpus ${LOADCPUS:-sab}), ${DUR}s ====="; timerlat_run
   load_stop
+  [ -n "$PART" ] && { echo "load ke baad:"; kt_report; }
+  echo "kernel WARN/BUG: $(dmesg | grep -cE 'WARNING:|BUG:|lockup')"
   echo "local timer IRQs (end):   $(grep -i 'arch_timer' /proc/interrupts | head -1)"
   echo; echo "===== done ====="
   sync

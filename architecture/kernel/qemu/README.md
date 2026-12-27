@@ -60,6 +60,8 @@ Kaam ke variables (sab optional):
 - `ZL_ISOL=2-3`: ye CPUs RT ke liye alag. Script khud boot line banata hai: `isolcpus=managed_irq,domain,2-3 nohz_full=2-3 rcu_nocbs=2-3 irqaffinity=0,1` (housekeeping = baaki CPUs), aur `ZL_CPUS` default `ZL_ISOL` ho jata hai
 - `ZL_ISOL_DOMAIN=0`: `isolcpus` se `domain` hatao (sirf `managed_irq` bache). `ZL_TEST=part` ke liye zaroori, kyunki boot wala `domain` alagaav aur cpuset partition saath nahi chalte
 - `ZL_TEST=part`: har RT CPU ka apna cpuset partition, per-CPU DL test (neeche dekho). `ZL_PART=isolated` se partition type badlo (default `root`)
+- `ZL_PART=root` ke saath `ZL_TEST=noise`: noise test se pehle har RT CPU ka partition banta hai, aur load `taskset` ke bina chalta hai (cpuset use RT CPUs se door rakhe)
+- `EXTRA="zl.hkfix=1"`: partition ke baad unbound workqueue, unbound kernel threads aur IRQs housekeeping CPUs pe (noise aur part test)
 - `EXTRA="..."`: kernel cmdline mein aur cheezein
 
 ## RT cores alag karna aur noise naapna
@@ -150,6 +152,16 @@ Jo pata chala ([result](results/2026-12-27-cpuset-partition.md)):
 - Affinity {2} pe DL ok (pehle `EPERM`), aur `moves` = 0.
 - Boot line mein `isolcpus=domain` ho to partition `root invalid (partition config conflicts with housekeeping setup)`. Isliye `ZL_ISOL_DOMAIN=0`.
 - `isolated` partition (`ZL_PART=isolated`) mein CPU 2-3 phir ek hisaab mein, ek CPU pe DL `EPERM`. DL ke liye `root` hi.
+
+### Partition ke saath noise (`zl.hkfix=1`)
+
+`domain` hatane se kernel ke apne background kaam (unbound kernel threads, workqueue) phir CPU 2-3 pe ja sakte hain; cpuset sirf user tasks ko rokta hai. `zl.hkfix=1` boot script mein workqueue cpumask, unbound kernel threads aur IRQs ko housekeeping CPUs pe bhejta hai. Kernel code nahi badla.
+
+```bash
+ZL_TEST=noise ZL_PART=root ZL_ISOL=2-3 ZL_ISOL_DOMAIN=0 EXTRA="zl.hkfix=1" ./run-qemu.sh
+```
+
+Result ([`results/2026-12-27-partition-noise.md`](results/2026-12-27-partition-noise.md)): bina fix 51 kernel threads CPU 2-3 pe ja sakte the aur 29 s mein IRQ 171-533, threads 58-182; fix ke baad IRQ 3-30, threads 2-9 (`isolcpus=domain` wale 2-6 / 2-4 ke paas). DL partition test fix ke saath dobara: sab niyam wahi, 0 WARN.
 
 ## Numbers ko kaise padhna hai
 

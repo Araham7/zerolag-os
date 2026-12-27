@@ -21,6 +21,8 @@ QEMU mein (4 CPU, RT = 2-3): `ZL_ISOL=2-3 ./run-qemu.sh` yahi line khud banata h
 
 QEMU mein `ZL_ISOL_DOMAIN=0` se `domain` hatta hai (`ZL_TEST=part` ke liye).
 
+`domain` ke bina boot ke baad teen kaam zl-init ko karne hain, warna kernel ke background threads RT CPUs pe aate hain: unbound workqueue cpumask = housekeeping, unbound kernel threads `taskset` se housekeeping, IRQ `smp_affinity_list` = housekeeping. QEMU mein ye `zl.hkfix=1` karta hai ([test](../qemu/results/2026-12-27-partition-noise.md)).
+
 Har board ka cmdline aur uska naapa hua `cyclictest` / `timerlat` number yahan likho.
 
 Wapas: [architecture/](../../README.md)
