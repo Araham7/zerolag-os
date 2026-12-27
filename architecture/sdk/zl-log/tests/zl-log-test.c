@@ -161,23 +161,31 @@ static pid_t child_logger(const char *name, const char *sink, int n, int errfd)
 }
 static int t_logd(void)
 {
-	const char *S = "/tmp/zl-lt-logd.sock", *F = "/tmp/zl-lt-logd/zl.log";
-	unlink("/tmp/zl-lt-logd/zl.log"); unlink("/tmp/zl-lt-logd/zl.log.1");
-	pid_t d = start_logd(S, F, "4");
+	const char *S = "/tmp/zl-lt-logd.sock", *F = "/tmp/zl-lt-logd/zl.log", *F1 = "/tmp/zl-lt-logd/zl.log.1";
 	char sink[128]; snprintf(sink, sizeof sink, "logd:%s", S);
+	/* hissa 1: badi file (rotation nahi), do processes saath: sab lines, naam aur pid kernel se */
+	unlink(F); unlink(F1);
+	pid_t d = start_logd(S, F, "1024");
 	pid_t a = child_logger("app-a", sink, 300, -1), b = child_logger("app-b", sink, 300, -1);
 	int sa, sb; waitpid(a, &sa, 0); waitpid(b, &sb, 0);
 	msleep(200);
 	kill(d, SIGTERM); waitpid(d, NULL, 0);
-	struct stat s1, s2; int h1 = !stat(F, &s1), h2 = !stat("/tmp/zl-lt-logd/zl.log.1", &s2);
-	int na = count_in(F, "app-a[") + count_in("/tmp/zl-lt-logd/zl.log.1", "app-a["), nb = count_in(F, "app-b[") + count_in("/tmp/zl-lt-logd/zl.log.1", "app-b[");
-	char want[64]; snprintf(want, sizeof want, "app-a[%d:", (int)a);
-	int pid_ok = count_in(F, want) + count_in("/tmp/zl-lt-logd/zl.log.1", want) > 0;
-	int last_a = count_in(F, "n=299") + count_in("/tmp/zl-lt-logd/zl.log.1", "n=299");
-	printf("    zl-logd (max 4 KB): zl.log %s (%lld B), zl.log.1 %s (%lld B); app-a %d, app-b %d lines bache; pid kernel se %s; dono ki aakhri line %d\n",
-	       h1 ? "hai" : "nahi", h1 ? (long long)s1.st_size : 0, h2 ? "hai" : "nahi", h2 ? (long long)s2.st_size : 0, na, nb, pid_ok ? "sahi" : "galat", last_a);
+	char wa[64], wb[64]; snprintf(wa, sizeof wa, "app-a[%d:", (int)a); snprintf(wb, sizeof wb, "app-b[%d:", (int)b);
+	int na = count_in(F, wa), nb = count_in(F, wb);
+	printf("    zl-logd, do processes saath: app-a %d/300, app-b %d/300 lines, naam + pid kernel wale\n", na, nb);
 	CHECK(WIFEXITED(sa) && WEXITSTATUS(sa) == 0 && WIFEXITED(sb) && WEXITSTATUS(sb) == 0, "child exit\n");
-	CHECK(h1 && h2 && s1.st_size <= 4096 + 8192 && s2.st_size > 4096 && na > 0 && nb > 0 && pid_ok && last_a == 2, "logd\n");
+	CHECK(na == 300 && nb == 300, "lines\n");
+	/* hissa 2: rotation: 4 KB had, ek process 300 lines */
+	unlink(F); unlink(F1);
+	d = start_logd(S, F, "4");
+	pid_t c = child_logger("app-b", sink, 300, -1);
+	waitpid(c, NULL, 0); msleep(200);
+	kill(d, SIGTERM); waitpid(d, NULL, 0);
+	struct stat s1, s2; int h1 = !stat(F, &s1), h2 = !stat(F1, &s2);
+	int last = count_in(F, "n=299") + count_in(F1, "n=299");
+	printf("    rotation (4 KB): zl.log %lld B, zl.log.1 %s %lld B, aakhri line %s\n", h1 ? (long long)s1.st_size : -1LL,
+	       h2 ? "hai" : "nahi", h2 ? (long long)s2.st_size : 0LL, last == 1 ? "bachi" : "nahi");
+	CHECK(h1 && h2 && s1.st_size <= 4096 + 8192 && s2.st_size > 4096 && s2.st_size <= 4096 + 8192 && last == 1, "rotation\n");
 	return 0;
 }
 

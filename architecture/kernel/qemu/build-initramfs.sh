@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# build-initramfs.sh: chhota busybox initramfs, jisme static cyclictest + hackbench + zl-dltest + zl-rtsetup + zl-ring test/bench/control-socket test + zl-capd + zl-hwd/zl-hw + zl-audiod + zl-sensord + zl-admitd + zl-logd hain.
+# build-initramfs.sh: chhota busybox initramfs, jisme static cyclictest + hackbench + zl-dltest + zl-rtsetup + zl-ring test/bench/control-socket test + zl-capd + zl-hwd/zl-hw + zl-audiod + zl-sensord + zl-admitd + zl-logd + zl-trace hain.
 # Output: $WORK/initramfs.cpio.gz
 set -euo pipefail
 
@@ -87,13 +87,18 @@ CAPINC="-I$CAP/include -I$RING/include -I$RING/proto"
 "${CC_PREFIX}strip" "$ROOT/usr/bin/zl-capd" "$ROOT/usr/bin/zl-cap" "$ROOT/usr/bin/zl-cap-test"
 # zl-hwd + zl-hw (architecture/hwd/): /hw tree, sim board ke nakli sensors
 HWD="$HERE/../../hwd"
-HWINC="-I$HWD/include $CAPINC"
-HWSRC="$HWD/src/zl_hw.c $HWD/src/hwmap.c"
+TRACE="$HERE/../../tools/zl-trace"
+HWINC="-I$HWD/include -I$TRACE/include $CAPINC"
+HWSRC="$HWD/src/zl_hw.c $HWD/src/hwmap.c $TRACE/src/zl_trace.c"
 "${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $HWINC "$HWD/zl-hwd.c" "$HWD/src/zl_hwd.c" $HWSRC "$CAP/src/zl_cap.c" $RINGSRC -lm -o "$ROOT/usr/bin/zl-hwd"
 "${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $HWINC "$HWD/zl-hw.c" $HWSRC "$CAP/src/zl_cap.c" $RINGSRC -lm -o "$ROOT/usr/bin/zl-hw"
 "${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $HWINC "$HWD/tests/zl-hw-test.c" "$HWD/src/zl_hwd.c" $HWSRC "$CAP/src/zl_cap.c" "$CAP/src/zl_capd.c" $RINGSRC -lm -o "$ROOT/usr/bin/zl-hw-test"
 "${CC_PREFIX}strip" "$ROOT/usr/bin/zl-hwd" "$ROOT/usr/bin/zl-hw" "$ROOT/usr/bin/zl-hw-test"
 cp "$HERE/../../boards/sim/hwmap.toml" "$ROOT/etc/zl/hwmap.toml"
+# zl-trace (architecture/tools/zl-trace/): kernel ftrace + userspace events, Perfetto JSON
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -I"$TRACE/include" "$TRACE/zl-trace.c" -o "$ROOT/usr/bin/zl-trace"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread -I"$TRACE/include" -I"$RING/include" "$TRACE/tests/zl-trace-test.c" "$TRACE/src/zl_trace.c" "$RING/src/zl_ring.c" -o "$ROOT/usr/bin/zl-trace-test"
+"${CC_PREFIX}strip" "$ROOT/usr/bin/zl-trace" "$ROOT/usr/bin/zl-trace-test"
 # libzl-log + zl-logd + zl-log (architecture/sdk/zl-log/): RT-safe logging
 ZLOG="$HERE/../../sdk/zl-log"
 LOGINC="-I$ZLOG/include"

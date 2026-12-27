@@ -15,6 +15,7 @@
 #include "zl_ring_hot.h"
 #include "zl_ring_ctl.h"
 #include "zl_log.h"
+#include "zl_trace.h"
 #include "../../../init/zl-init/zl_service.h"
 #include <errno.h>
 #include <math.h>
@@ -162,6 +163,7 @@ static void *spk_thread(void *arg)
 	(void)arg;
 	pthread_setname_np(pthread_self(), "audio-spk");
 	zl_log_thread_init("audio-spk", 256);       /* RT loop se pehle: ring yahin banta hai */
+	zl_trace_thread_init("audio-spk", 4096);    /* ZL_TRACE_DIR ho tabhi */
 	if (A.cpu >= 0) { cpu_set_t cs; CPU_ZERO(&cs); CPU_SET(A.cpu, &cs); pthread_setaffinity_np(pthread_self(), sizeof cs, &cs); }
 	if (A.fifo > 0) {
 		struct sched_param sp = { .sched_priority = A.fifo };
@@ -180,16 +182,19 @@ static void *spk_thread(void *arg)
 		A.whist[wk > HIST_US ? HIST_US : wk]++; A.wake_n++;
 		if (wk > A.wake_max) A.wake_max = wk;
 		A.periods++;
+		ZL_TRACE_BEGIN("period");
 		uint32_t d = qdepth();
 		while (d > A.max_fill) { atomic_fetch_add_explicit(&A.qt, 1, memory_order_release); A.dropped++; d--; }   /* latency mat badhne do */
 		if (A.state == 0) {
 			if (d >= A.prefill) A.state = 1;
-			else { A.silence++; zl_ring_push(A.out, &silence, sizeof silence, T, oseq++, ZL_AUDIO_F_SILENCE); continue; }
+			else { A.silence++; zl_ring_push(A.out, &silence, sizeof silence, T, oseq++, ZL_AUDIO_F_SILENCE); ZL_TRACE_END("period"); continue; }
 		}
 		if (!d) {                                     /* underrun */
 			A.xruns++; A.silence++; A.state = 0;
 			ZL_LOG(ZL_W, "xrun %llu: fifo khaali, chup bajaya, phir prefill %u", (unsigned long long)A.xruns, A.prefill);   /* RT-safe */
+			ZL_TRACE_INSTANT("xrun");
 			zl_ring_push(A.out, &silence, sizeof silence, T, oseq++, ZL_AUDIO_F_SILENCE);
+			ZL_TRACE_END("period");
 			continue;
 		}
 		uint32_t t = atomic_load_explicit(&A.qt, memory_order_relaxed);
@@ -204,6 +209,8 @@ static void *spk_thread(void *arg)
 		A.played++;
 		/* monitor: ts = mic ka asli pal (taaki koi bhi poora rasta naap sake), seq = monitor ka apna */
 		zl_ring_push(A.out, &b.pcm, sizeof b.pcm, b.h.ts_ns, oseq++, b.h.flags & ZL_F_DISCONT);
+		ZL_TRACE_COUNTER("fifo", qdepth());
+		ZL_TRACE_END("period");
 	}
 	return NULL;
 }

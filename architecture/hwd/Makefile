@@ -7,12 +7,13 @@ CC      ?= cc
 CFLAGS  ?= -std=gnu11 -O2 -Wall -Wextra
 RING     = ../ring
 CAP      = ../services/cap
-CPPFLAGS += -Iinclude -I$(RING)/include -I$(RING)/proto -I$(CAP)/include
+TRACE    = ../tools/zl-trace
+CPPFLAGS += -Iinclude -I$(RING)/include -I$(RING)/proto -I$(CAP)/include -I$(TRACE)/include
 LDLIBS   += -pthread -lm
 B = build
 RING_SRC = $(RING)/src/zl_ring.c $(RING)/src/zl_ring_server.c $(RING)/src/zl_ring_client.c $(RING)/src/zl_ring_stream.c $(RING)/proto/zl_ring_proto.c
 HW_SRC   = src/zl_hw.c src/hwmap.c
-HWD_SRC  = src/zl_hwd.c $(HW_SRC) $(CAP)/src/zl_cap.c $(RING_SRC)
+HWD_SRC  = src/zl_hwd.c $(TRACE)/src/zl_trace.c $(HW_SRC) $(CAP)/src/zl_cap.c $(RING_SRC)
 
 all: $(B)/zl-hwd $(B)/zl-hw $(B)/zl-hw-test
 $(B):

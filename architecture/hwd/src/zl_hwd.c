@@ -15,6 +15,7 @@
 #include "zl_ring_hot.h"
 #include "zl_ring_ctl.h"
 #include "zl_cap.h"
+#include "zl_trace.h"
 #include "../../init/zl-init/zl_service.h"
 #include <errno.h>
 #include <math.h>
@@ -158,6 +159,7 @@ static void *producer(void *arg)
 			fprintf(stderr, "zl-hwd: %s: SCHED_FIFO %d nahi mila, normal pe\n", n->cfg.path, n->cfg.fifo);
 	}
 	char tn[16]; snprintf(tn, sizeof tn, "hw%s", n->cfg.path + 3); pthread_setname_np(pthread_self(), tn);
+	zl_trace_thread_init(tn, 4096);
 
 	uint64_t period = 1000000000ull / n->cfg.rate_hz_max;
 	struct timespec next; clock_gettime(CLOCK_MONOTONIC, &next);
@@ -173,12 +175,14 @@ static void *producer(void *arg)
 			n->late++;
 			if (lag > n->worst_late_ns) n->worst_late_ns = lag;
 		}
+		ZL_TRACE_BEGIN("sample");
 		sim_fill(&n->cfg, i, due, s);
 		/* sim ka timestamp "hardware" ka hi hai: jis pal ka sample tha (due), userspace ka nahi */
 		zl_ring_push(n->base, s, (uint16_t)n->sz, due, (uint32_t)i, 0);
 		uint32_t nd = atomic_load_explicit(&n->n_der, memory_order_acquire);
 		for (uint32_t k = 0; k < nd; k++) feed_derived(n, &n->der[k], s, due, 0);
 		n->samples++;
+		ZL_TRACE_END("sample");
 	}
 	return NULL;
 }

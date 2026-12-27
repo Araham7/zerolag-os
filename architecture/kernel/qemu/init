@@ -25,7 +25,7 @@
 #   zl.test=svc                 -> zl-init services ka test (zl.svcdir=/etc/zl/test-services ke saath):
 #                                  halat table, scheduler/CPU check, kill pe restart, overrun ginti
 #   zl.test=ring                -> zl-ring (architecture/ring/) ka test: zl-ring-test (correctness),
-#                                  zl-ring-ctl-test (control socket), zl-ring-crash-test (crash handling), zl-cap-test (zl-capd tokens), zl-hw-test + zl-hwd demo (/hw), zl-audio-test (mic -> speaker), zl-sensor-test (fusion), poora stack + zl-ctl latency + zl-logd, zl-log-test,
+#                                  zl-ring-ctl-test (control socket), zl-ring-crash-test (crash handling), zl-cap-test (zl-capd tokens), zl-hw-test + zl-hwd demo (/hw), zl-audio-test (mic -> speaker), zl-sensor-test (fusion), poora stack + zl-ctl latency + zl-logd, zl-log-test, zl-trace-test,
 #                                  aur zl-ring-bench (latency, producer/reader RT CPUs pe), idle + load.
 #                                  zl.ringn=N: correctness samples (default 200000)
 #   zl.test=admit               -> zl-admitd: root partitions (zl-rtsetup) + contracts kernel pe (cgroup + SCHED_DEADLINE),
@@ -275,20 +275,27 @@ if [ "$TEST" = ring ]; then
   printf 'grant uid=0 node=/hw/mic/0\nverifier uid=0\n' > /tmp/caps.conf
   zl-logd 2>/dev/null & P0=$!; sleep 0.3
   zl-capd --config /tmp/caps.conf 2>/dev/null & P1=$!; sleep 0.5
-  zl-hwd --no-mlock 2>/dev/null & P2=$!; sleep 1
-  zl-sensord --no-mlock --cpu "$A" --fifo 70 2>/dev/null & P3=$!
-  zl-audiod --no-mlock --cpu "$B" --fifo 80 --prefill 4 2>/dev/null & P4=$!
+  rm -rf /tmp/tr; mkdir -p /tmp/tr
+  ZL_TRACE_DIR=/tmp/tr zl-hwd --no-mlock 2>/dev/null & P2=$!; sleep 1
+  ZL_TRACE_DIR=/tmp/tr zl-sensord --no-mlock --cpu "$A" --fifo 70 2>/dev/null & P3=$!
+  ZL_TRACE_DIR=/tmp/tr zl-audiod --no-mlock --cpu "$B" --fifo 80 --prefill 4 2>/dev/null & P4=$!
   zl-admitd --rt-cpus "$CPUS" 2>/dev/null & P5=$!; sleep 1.5
   zl-admit request --name demo --runtime 2000 --period 10000 --hold 6 >/dev/null &
   sleep 0.5
+  zl-trace record --out /tmp/tr --secs 2
   zl-ctl latency --secs 3
   kill $P5 $P4 $P3 $P2 $P1 2>/dev/null; wait $P5 $P4 $P3 $P2 $P1 2>/dev/null; sleep 0.3
+  echo "-- zl-trace stats (zl-hwd, zl-sensord, zl-audiod ke events + kernel):"
+  zl-trace stats /tmp/tr
+  zl-trace export /tmp/tr -o /tmp/tr/trace.json
   echo "-- zl-log show (zl-logd ne saare daemons ke logs jode), W aur upar, aakhri 6:"
   zl-log show --level W -n 6
   echo "-- kul lines: $(zl-log show | wc -l), xrun lines: $(zl-log show | grep -c xrun)"
   kill $P0; wait $P0 2>/dev/null; echo "(daemons band)"
   echo; echo "===== [1j/3] zl-log-test: libzl-log (speed, bhara ring, threads), zl-logd ====="
   zl-log-test 2>/dev/null; echo "(exit $?)"
+  echo; echo "===== [1k/3] zl-trace-test: libzl-trace, export, kernel ftrace record ====="
+  zl-trace-test 2>/dev/null; echo "(exit $?)"
   ring_bench() {
     for m in spin hybrid futex; do zl-ring-bench -m $m -r 1000 -n $((DUR * 1000)) -p "$A" -c "$B" -f 80; done
   }

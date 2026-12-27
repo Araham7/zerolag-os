@@ -8,11 +8,12 @@ RING     = ../../ring
 CAP      = ../cap
 HWD      = ../../hwd
 LOG      = ../../sdk/zl-log
-CPPFLAGS += -I$(HWD)/include -I$(RING)/include -I$(RING)/proto -I$(CAP)/include -I$(LOG)/include
+TRACE    = ../../tools/zl-trace
+CPPFLAGS += -I$(HWD)/include -I$(RING)/include -I$(RING)/proto -I$(CAP)/include -I$(LOG)/include -I$(TRACE)/include
 LDLIBS   += -pthread -lm
 B = build
 RING_SRC = $(RING)/src/zl_ring.c $(RING)/src/zl_ring_server.c $(RING)/src/zl_ring_client.c $(RING)/src/zl_ring_stream.c $(RING)/proto/zl_ring_proto.c
-SD_SRC   = src/zl_sensord.c $(LOG)/src/zl_log.c $(HWD)/src/zl_hw.c $(HWD)/src/hwmap.c $(RING_SRC)
+SD_SRC   = src/zl_sensord.c $(LOG)/src/zl_log.c $(TRACE)/src/zl_trace.c $(HWD)/src/zl_hw.c $(HWD)/src/hwmap.c $(RING_SRC)
 TEST_SRC = tests/zl-sensor-test.c $(SD_SRC) $(HWD)/src/zl_hwd.c $(CAP)/src/zl_cap.c
 
 all: $(B)/zl-sensord $(B)/zl-sensor-test

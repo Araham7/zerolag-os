@@ -14,6 +14,7 @@
 #include "zl_ring_hot.h"
 #include "zl_ring_ctl.h"
 #include "zl_log.h"
+#include "zl_trace.h"
 #include "../../../init/zl-init/zl_service.h"
 #include <errno.h>
 #include <math.h>
@@ -105,6 +106,7 @@ static void *fusion_thread(void *arg)
 	(void)arg;
 	pthread_setname_np(pthread_self(), "sensord-fusion");
 	zl_log_thread_init("fusion", 64);
+	zl_trace_thread_init("fusion", 4096);
 	if (S.cpu >= 0) { cpu_set_t cs; CPU_ZERO(&cs); CPU_SET(S.cpu, &cs); pthread_setaffinity_np(pthread_self(), sizeof cs, &cs); }
 	if (S.fifo > 0) { struct sched_param sp = { .sched_priority = S.fifo }; pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp); }
 	uint32_t oseq = 0;
@@ -143,7 +145,9 @@ static void *fusion_thread(void *arg)
 			}
 			double dt = (double)(h.ts_ns - last_ts) * 1e-9;
 			last_ts = h.ts_ns;
+			ZL_TRACE_BEGIN("madgwick");
 			madgwick(S.q, v.x, v.y, v.z, ax, ay, az, fresh ? S.beta : 0, dt);   /* accel purana: sirf gyro */
+			ZL_TRACE_END("madgwick");
 			if (settle) settle--;
 			if (n++ == 0) { long d = lrint(1.0 / dt / S.rate); decim = d > 0 ? (uint32_t)d : 1; }   /* 1000 Hz gyro, 200 Hz out = 5 */
 			if (n % decim) continue;
