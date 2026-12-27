@@ -1,4 +1,4 @@
-/* zl-audio-test: zl-audiod (mic -> speaker) ka test. zl-capd, zl-hwd (sim mic, 1 kHz tone) aur zl-audiod
+/* zl-audio-test: zl-audiod (mic + apps -> speaker) ka test. zl-capd, zl-hwd (sim mic, 1 kHz tone) aur zl-audiod
  * alag processes; test /audio/out (monitor) padhta hai aur zl-audiod ki halat file. Exit code = FAIL ginti.
  */
 #define _GNU_SOURCE
@@ -6,12 +6,17 @@
 #include "zl_cap.h"
 #include "zl_ring_hot.h"
 #include "zl_ring_ctl.h"
+#include "zl_audio.h"
+#include <math.h>
+#include <pthread.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -20,7 +25,7 @@ int zl_audiod_main(int argc, char **argv);
 
 static const char *HW = "/tmp/zl-at-hw.sock", *NODES = "/tmp/zl-at.nodes", *MAP = "/tmp/zl-at.toml";
 static const char *APP = "/tmp/zl-at-cap.sock", *VER = "/tmp/zl-at-capv.sock", *CONF = "/tmp/zl-at-caps.conf";
-static const char *OUT = "/tmp/zl-at-audio.sock", *ST = "/tmp/zl-at-audio.status";
+static const char *OUT = "/tmp/zl-at-audio.sock", *ST = "/tmp/zl-at-audio.status", *PLAY = "/tmp/zl-at-play.sock";
 static int fails;
 static pid_t capd, hwd, aud;
 static char cpu_arg[8] = "-1", fifo_arg[8] = "0", prefill_arg[8] = "2";
@@ -41,18 +46,178 @@ static pid_t start_hwd(void)
 	return p;
 }
 
-static pid_t start_aud(const char *gain, const char *cap_sock)
+static pid_t start_aud_mic(const char *gain, const char *cap_sock, const char *mic)
 {
 	unlink(ST);
 	pid_t p = fork();
 	if (!p) {
 		char *av[] = { "zl-audiod", "--hw-sock", (char *)HW, "--cap-sock", (char *)cap_sock, "--out-sock", (char *)OUT, "--status", (char *)ST,
-		               "--gain-db", (char *)gain, "--cpu", cpu_arg, "--fifo", fifo_arg, "--prefill", prefill_arg, "--no-mlock", NULL };
-		_exit(zl_audiod_main(18, av));
+		               "--gain-db", (char *)gain, "--cpu", cpu_arg, "--fifo", fifo_arg, "--prefill", prefill_arg, "--play-sock", (char *)PLAY,
+		               "--mic", (char *)mic, "--no-mlock", NULL };
+		_exit(zl_audiod_main(22, av));
 	}
 	for (int i = 0; i < 300 && access(ST, F_OK); i++) msleep(10);
 	return p;
 }
+static int stop(pid_t *p, int sig);
+static long long stv(const char *key);
+static int stline(const char *key, char *out, size_t cap);
+struct cap { int n, real, silence, disc, ts_bad, peak, cross, clip; uint64_t first_real_ns; };
+static int capture(int ms, struct cap *c);
+static pid_t start_aud(const char *gain, const char *cap_sock) { return start_aud_mic(gain, cap_sock, "/hw/mic/0"); }
+
+/* ---- app (libzl-audio) jo ek tone bajata hai, apne thread mein ---- */
+struct player { pthread_t t; struct zl_audio_play *p; double hz, amp; _Atomic int stop; int err; long blocks; };
+static void *player_run(void *arg)
+{
+	struct player *pl = arg; int16_t b[ZL_AUDIO_FRAMES]; double ph = 0, d = 2 * M_PI * pl->hz / 48000.0;
+	while (!pl->stop) {
+		for (int k = 0; k < ZL_AUDIO_FRAMES; k++) { b[k] = (int16_t)lrint(pl->amp * sin(ph)); ph += d; }
+		ph = fmod(ph, 2 * M_PI);
+		int e = zl_audio_play_write(pl->p, b, 200);
+		if (e == -EAGAIN) continue;
+		if (e) { pl->err = e; break; }
+		pl->blocks++;
+	}
+	return NULL;
+}
+static int player_start(struct player *pl, const char *name, double hz, double amp, uint32_t slots)
+{
+	memset(pl, 0, sizeof *pl); pl->hz = hz; pl->amp = amp;
+	char why[160]; int e = zl_audio_play_open(PLAY, name, slots, &pl->p, why, sizeof why);
+	if (e) { printf("    play open: %s %s\n", strerror(-e), why); return e; }
+	pthread_create(&pl->t, NULL, player_run, pl);
+	return 0;
+}
+static void player_stop(struct player *pl) { if (!pl->p) return; pl->stop = 1; pthread_join(pl->t, NULL); zl_audio_play_close(pl->p); pl->p = NULL; }
+/* "app ID NAME STATE played P underruns U queued_ms Q" se pehli app ke underruns */
+static long long app_field(const char *field)
+{
+	char l[200]; if (stline("app", l, sizeof l)) return -1;
+	char *f = strstr(l, field); return f ? atoll(f + strlen(field) + 1) : -1;
+}
+
+/* halat file har 500 ms likhi jaati hai: "apps" == n hone tak ruko */
+static long long wait_apps(long long n, int ms)
+{
+	long long a = -1;
+	for (int i = 0; i < ms / 20; i++) { if ((a = stv("apps")) == n) break; msleep(20); }
+	return a;
+}
+
+static int t_app_only(void)
+{
+	stop(&aud, SIGTERM);
+	aud = start_aud_mic("0", APP, "none");
+	struct player pl; CHECK(player_start(&pl, "tone440", 440, 16384, 8) == 0, "app nahi judi\n");
+	msleep(300);
+	struct cap c; CHECK(capture(1000, &c) == 0, "monitor\n");
+	double hz = c.real ? c.cross / 2.0 / (c.real * 0.001) : 0;
+	long long ur = app_field("underruns"), q = app_field("queued_ms"), apps = stv("apps");
+	printf("    mic band, ek app (440 Hz, 16384, buffer 8 ms): 1 s mein %d asli blocks, %d chup, peak %d, tone %.0f Hz, app underruns %lld, queued %lld ms, ts drop/dup %d\n",
+	       c.real, c.silence, c.peak, hz, ur, q, c.ts_bad);
+	player_stop(&pl);
+	CHECK(apps == 1 && c.real > 900 && (emu || (c.silence == 0 && ur == 0 && c.ts_bad == 0)), "app ki awaaz poori nahi\n");
+	CHECK(c.peak >= 16380 && c.peak <= 16390 && hz > 435 && hz < 445, "app ka tone/peak galat\n");
+	return 0;
+}
+
+static int t_app_mix(void)
+{
+	stop(&aud, SIGTERM);
+	aud = start_aud("-6", APP);                       /* mic 1 kHz, -6 dB = peak 4106 */
+	msleep(600);
+	struct player pl; CHECK(player_start(&pl, "tone440", 440, 8000, 16) == 0, "app nahi judi\n");
+	msleep(300);
+	struct cap c; CHECK(capture(500, &c) == 0, "monitor\n");
+	long long mixed = stv("mixed"), played = stv("played");
+	printf("    mic (peak 4106) + app (440 Hz, 8000): peak %d (akele mic se zyada, 12106 se kam), mixed %lld, mic played %lld, ts drop/dup %d\n",
+	       c.peak, mixed, played, c.ts_bad);
+	player_stop(&pl);
+	CHECK(c.peak > 9000 && c.peak <= 12110 && mixed > 300 && played > 300 && (emu || c.ts_bad == 0), "mix galat\n");
+	return 0;
+}
+
+static int t_apps_limiter(void)
+{
+	stop(&aud, SIGTERM);
+	aud = start_aud_mic("0", APP, "none");
+	struct player a, b;
+	CHECK(player_start(&a, "loud1", 440, 30000, 16) == 0 && player_start(&b, "loud2", 660, 30000, 16) == 0, "apps nahi judi\n");
+	msleep(300);
+	struct cap c; CHECK(capture(500, &c) == 0, "monitor\n");
+	long long lim = stv("limited"), apps = stv("apps");
+	printf("    do apps 30000 + 30000 (jod 60000 tak): peak %d (limit 0.9 = 29490), clip %d, limiter blocks %lld, apps %lld\n", c.peak, c.clip, lim, apps);
+	player_stop(&a); player_stop(&b);
+	CHECK(apps == 2 && c.peak <= 29490 && c.peak > 25000 && c.clip == 0 && lim > 0, "limiter\n");
+	return 0;
+}
+
+static int t_app_kill(void)
+{
+	pid_t k = fork();
+	if (!k) {                                          /* alag process: app jo crash hogi */
+		struct player pl; if (player_start(&pl, "crashy", 440, 8000, 16)) _exit(1);
+		for (;;) pause();
+	}
+	msleep(400);
+	long long a1 = stv("apps");
+	kill(k, SIGKILL); waitpid(k, NULL, 0);
+	uint64_t t0 = zl_now_ns();
+	long long a2 = wait_apps(0, 2000);
+	uint64_t ms = (zl_now_ns() - t0) / 1000000;      /* halat file 500 ms pe likhi jaati hai: itni der tak upar */
+	struct player pl; int again = player_start(&pl, "naya", 440, 8000, 16);
+	long long a3 = wait_apps(1, 1500);
+	player_stop(&pl);
+	wait_apps(0, 1500);
+	printf("    app kill -9: apps %lld -> %lld (%" PRIu64 " ms mein dikha), zl-audiod zinda %s, nayi app judi %s (apps %lld)\n",
+	       a1, a2, ms, kill(aud, 0) ? "nahi" : "haan", again ? "nahi" : "haan", a3);
+	CHECK(a1 == 1 && a2 == 0 && kill(aud, 0) == 0 && !again && a3 == 1, "app crash\n");
+	return 0;
+}
+
+static int t_app_full(void)
+{
+	struct zl_audio_play *p[ZL_AUDIO_MAX_APPS + 1]; int ok = 0, e9; char why[160] = "";
+	long long ref0 = stv("apps_refused");
+	for (int i = 0; i < ZL_AUDIO_MAX_APPS; i++) ok += zl_audio_play_open(PLAY, "chup", 8, &p[i], NULL, 0) == 0;
+	e9 = zl_audio_play_open(PLAY, "nauvi", 8, &p[ZL_AUDIO_MAX_APPS], why, sizeof why);
+	long long apps = wait_apps(ZL_AUDIO_MAX_APPS, 1500), ref = stv("apps_refused") - ref0;
+	for (int i = 0; i < ok; i++) zl_audio_play_close(p[i]);
+	if (!e9) zl_audio_play_close(p[ZL_AUDIO_MAX_APPS]);
+	long long after = wait_apps(0, 1500);
+	printf("    %d apps judi, nauvi: %s (\"%s\"), apps %lld, mana %lld, sab band karke apps %lld\n", ok, strerror(-e9), why, apps, ref, after);
+	CHECK(ok == ZL_AUDIO_MAX_APPS && e9 == -EBUSY && apps == ZL_AUDIO_MAX_APPS && ref == 1 && after == 0, "8 ki seema\n");
+	return 0;
+}
+
+static int t_bad_ring(void)
+{
+	/* format galat ring (VEC3) bhejo: zl_ring_attach mana kare, crash nahi */
+	struct zl_ring_params rp = { .name = "galat", .slot_payload = 16, .slot_count = 8, .policy = ZL_POLICY_DROP_NEWEST,
+	                             .sample_format = ZL_FMT_VEC3_F32, .flags = ZL_RING_NO_MLOCK };
+	struct zl_ring *r; int pfd; uint32_t idx;
+	CHECK(zl_ring_create(&rp, &r) == 0 && zl_ring_reader_alloc(r, ZL_RD_RELIABLE, &pfd, &idx) == 0, "ring\n");
+	int fd = socket(AF_UNIX, SOCK_SEQPACKET, 0);
+	struct sockaddr_un a = { .sun_family = AF_UNIX }; snprintf(a.sun_path, sizeof a.sun_path, "%s", PLAY);
+	CHECK(connect(fd, (struct sockaddr *)&a, sizeof a) == 0, "connect\n");
+	int fds[2] = { zl_ring_data_fd(r), pfd }; char cb[CMSG_SPACE(sizeof fds)]; memset(cb, 0, sizeof cb);
+	struct iovec iov = { "PLAY name=galat", 15 };
+	struct msghdr mh = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = cb, .msg_controllen = sizeof cb };
+	struct cmsghdr *cm = CMSG_FIRSTHDR(&mh); cm->cmsg_level = SOL_SOCKET; cm->cmsg_type = SCM_RIGHTS; cm->cmsg_len = CMSG_LEN(sizeof fds);
+	memcpy(CMSG_DATA(cm), fds, sizeof fds);
+	sendmsg(fd, &mh, 0);
+	char rep[160] = ""; ssize_t n = recv(fd, rep, sizeof rep - 1, 0); if (n > 0) rep[n] = 0;
+	close(fd); close(pfd); zl_ring_destroy(r);
+	/* bina fds ke bhi */
+	fd = socket(AF_UNIX, SOCK_SEQPACKET, 0); connect(fd, (struct sockaddr *)&a, sizeof a);
+	send(fd, "PLAY", 4, 0); char rep2[160] = ""; n = recv(fd, rep2, sizeof rep2 - 1, 0); if (n > 0) rep2[n] = 0; close(fd);
+	msleep(100);
+	printf("    galat format ring: \"%s\"; bina fds: \"%s\"; zl-audiod zinda %s, apps %lld\n", rep, rep2, kill(aud, 0) ? "nahi" : "haan", stv("apps"));
+	CHECK(!strncmp(rep, "ERR why=bad", 11) && !strncmp(rep2, "ERR why=bad", 11) && kill(aud, 0) == 0 && stv("apps") == 0, "galat ring\n");
+	return 0;
+}
+
 static int stop(pid_t *p, int sig)
 {
 	if (!*p) return -1;
@@ -76,7 +241,6 @@ static int stline(const char *key, char *out, size_t cap)
 	fclose(f); return r;
 }
 
-struct cap { int n, real, silence, disc, ts_bad, peak, cross, clip; uint64_t first_real_ns; };
 /* monitor /audio/out se ms tak padho */
 static int capture(int ms, struct cap *c)
 {
@@ -221,7 +385,7 @@ int main(int argc, char **argv)
 	if (mic_cpu >= 0) fprintf(f, "cpu = %d\nfifo = %d\n", mic_cpu, atoi(fifo_arg));   /* mic producer bhi RT CPU pe */
 	fclose(f);
 	f = fopen(CONF, "w"); fprintf(f, "grant uid=%u node=/hw/mic/0\nverifier uid=%u\n", getuid(), getuid()); fclose(f);
-	unlink(HW); unlink(APP); unlink(VER); unlink(OUT);
+	unlink(HW); unlink(APP); unlink(VER); unlink(OUT); unlink(PLAY);
 	if (!(capd = fork())) {
 		char *av[] = { "zl-capd", "--config", (char *)CONF, "--app-sock", (char *)APP, "--verify-sock", (char *)VER, "--status", "/tmp/zl-at.caps", NULL };
 		_exit(zl_capd_main(9, av));
@@ -236,7 +400,13 @@ int main(int argc, char **argv)
 	result("4 limiter: +12 dB pe bhi clip nahi", t_limiter());
 	result("5 zl-hwd kill -9: chup bajta hai, wapas aane pe awaaz", t_hwd_crash());
 	result("6 bina token: mic nahi, chup, crash nahi", t_no_token());
-	result("7 SIGTERM pe saaf band", t_term());
+	result("7 app akeli (mic band): poori awaaz, underrun nahi", t_app_only());
+	result("8 mic + app: dono mile, mic ka ts bacha", t_app_mix());
+	result("9 do zor ki apps: limiter, clip nahi", t_apps_limiter());
+	result("10 app kill -9: zl-audiod zinda, slot saaf, nayi app jud sake", t_app_kill());
+	result("11 8 apps tak, nauvi ko mana", t_app_full());
+	result("12 galat ring / bina fds: mana, crash nahi", t_bad_ring());
+	result("13 SIGTERM pe saaf band", t_term());
 	stop(&aud, SIGKILL); stop(&hwd, SIGTERM); stop(&capd, SIGTERM);
 	unlink(MAP); unlink(CONF); unlink(ST); unlink("/tmp/zl-at.caps");
 	printf("%s: %d fail\n", fails ? "FAIL" : "PASS", fails);

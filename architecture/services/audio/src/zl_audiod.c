@@ -1,8 +1,14 @@
-/* zl_audiod.c: zl-audiod (Layer 7) pehla version: mic -> gain + limiter -> speaker, 1 ms period.
+/* zl_audiod.c: zl-audiod (Layer 7): mic + apps -> mix -> limiter -> speaker, 1 ms period.
  *
  *   zl-hwd /hw/mic/0 --(zl-ring, token)--> mic thread --(SPSC fifo)--> speaker thread (RT, 1 ms clock)
+ *   app (libzl-audio) --(app ka apna zl-ring)-------------------------->   mix + limiter
  *                                                                        |-> speaker (sim: DAC jaisi ghadi)
  *                                                                        '-> /audio/out (monitor ring)
+ *
+ * Apps: play thread /run/zl/audio-play.sock pe app ke ring ke fds leta hai aur zl_ring_attach karta hai
+ * (seals aur header jaanch ke). Speaker thread har period har app ke ring se ek block pop karta hai
+ * (non-blocking). App slot ki halat: 0 khaali, 1 chal raha, 2 app gaya (jo bacha hai baja do), 3 speaker
+ * thread ne chhod diya (play thread saaf kare). Speaker thread kabhi lock nahi leta.
  *
  * Mic thread blocking kaam karta hai (zl_stream wait, zl-hwd crash pe reconnect, token maangna).
  * Speaker thread kabhi block nahi hota: har 1 ms pe fifo se ek block leta hai. Fifo khaali = xrun:
@@ -25,7 +31,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <poll.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -34,11 +44,25 @@
 #define HIST_US  20000               /* latency histogram 1 us buckets, 20 ms tak */
 #define PERIOD_NS 1000000ull
 
+#define MAX_APPS 8                   /* = ZL_AUDIO_MAX_APPS */
+
 struct blk { struct zl_sample_hdr h; struct zl_hw_pcm pcm; };
+
+struct app {
+	_Atomic int st;                  /* 0 khaali, 1 chal raha, 2 app gaya: bacha bajao, 3 chhoda: saaf karo */
+	struct zl_ring_reader *rd;
+	int fd, playing;                 /* playing: sirf speaker thread (0 = prefill) */
+	uint32_t id;
+	char name[48];
+	_Atomic uint64_t played, underruns, bad;
+	_Atomic uint32_t queued;
+};
 
 static struct {
 	/* config */
-	const char *hw_sock, *cap_sock, *mic, *out_sock, *status;
+	const char *hw_sock, *cap_sock, *mic, *out_sock, *status, *play_sock;
+	int no_mic;                      /* --mic none: sirf apps */
+	uint32_t app_prefill;
 	double gain, limit;              /* linear */
 	uint32_t prefill, max_fill;
 	int cpu, fifo, no_mlock;
@@ -57,6 +81,11 @@ static struct {
 	_Atomic uint32_t mic_state;      /* 0 judna, 1 chalu, 2 ijazat nahi, 3 zl-hwd nahi */
 	_Atomic uint64_t mic_blocks, mic_reconnects, mic_opens;
 	char mic_why[128];
+	/* apps */
+	struct app app[MAX_APPS];
+	_Atomic uint64_t apps_total, apps_refused, out_silent, mixed;
+	uint32_t next_id;
+	int play_lfd;
 	struct zl_ring *out;
 	struct zl_ring_server *srv;
 } A;
@@ -143,19 +172,54 @@ static void *mic_thread(void *arg)
 /* ---------------- speaker thread (RT) ---------------- */
 static double cur_gain = 1.0;          /* limiter ki abhi ki gain (sirf speaker thread) */
 
-static void process(struct zl_hw_pcm *p)
+/* acc = mic * gain + saari apps (float, isliye jod pe overflow nahi). Limiter poore mix pe. */
+static void limit_out(const float *acc, struct zl_hw_pcm *p)
 {
-	int peak = 0;
-	for (int k = 0; k < ZL_HW_PCM_FRAMES; k++) { int a = abs(p->s[k]); if (a > peak) peak = a; }
-	double lim = A.limit * 32767.0, g = A.gain;
-	if (peak && peak * g > lim) { g = lim / peak; A.limited++; }   /* turant neeche (attack 0) */
+	float peak = 0;
+	for (int k = 0; k < ZL_HW_PCM_FRAMES; k++) { float a = fabsf(acc[k]); if (a > peak) peak = a; }
+	double lim = A.limit * 32767.0, g = 1.0;
+	if (peak > lim) { g = lim / peak; A.limited++; }               /* turant neeche (attack 0) */
 	if (g < cur_gain) cur_gain = g;
 	else cur_gain = cur_gain + (g - cur_gain) * 0.05;               /* dheere upar (release ~20 ms) */
 	if (cur_gain > g) cur_gain = g;
 	for (int k = 0; k < ZL_HW_PCM_FRAMES; k++) {
-		long v = lrint(p->s[k] * cur_gain);
+		long v = lrint(acc[k] * cur_gain);
 		p->s[k] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
 	}
+}
+
+/* har app se ek block (speaker thread, non-blocking). Kitni apps ne kuch diya. */
+static int mix_apps(float *acc)
+{
+	int n = 0;
+	for (int i = 0; i < MAX_APPS; i++) {
+		struct app *a = &A.app[i];
+		int st = atomic_load_explicit(&a->st, memory_order_acquire);
+		if (st != 1 && st != 2) continue;
+		struct zl_ring_stats rs; zl_ring_stats_get(a->rd, &rs);
+		uint32_t q = (uint32_t)(rs.head - rs.tail);
+		a->queued = q;
+		if (st == 1 && !a->playing) {                      /* app ka prefill: jitter ke liye thoda jama ho */
+			if (q < A.app_prefill) continue;
+			a->playing = 1;
+		}
+		struct zl_sample_hdr h; struct zl_hw_pcm pcm;
+		int l = zl_ring_pop(a->rd, &h, &pcm, sizeof pcm);
+		if (l == (int)sizeof pcm) {
+			for (int k = 0; k < ZL_HW_PCM_FRAMES; k++) acc[k] += pcm.s[k];
+			a->played++; n++;
+			continue;
+		}
+		if (l == -EAGAIN && st == 1) {                     /* app waqt pe nahi likh paayi */
+			a->underruns++; a->playing = 0;
+			ZL_TRACE_INSTANT("app_underrun");
+			continue;
+		}
+		if (l != -EAGAIN) a->bad++;                        /* galat size / toota ring: app ko chhodo */
+		a->playing = 0;
+		atomic_store_explicit(&a->st, 3, memory_order_release);   /* app gaya aur ring khaali, ya ring kharab */
+	}
+	return n;
 }
 
 static void *spk_thread(void *arg)
@@ -183,34 +247,133 @@ static void *spk_thread(void *arg)
 		if (wk > A.wake_max) A.wake_max = wk;
 		A.periods++;
 		ZL_TRACE_BEGIN("period");
-		uint32_t d = qdepth();
-		while (d > A.max_fill) { atomic_fetch_add_explicit(&A.qt, 1, memory_order_release); A.dropped++; d--; }   /* latency mat badhne do */
-		if (A.state == 0) {
-			if (d >= A.prefill) A.state = 1;
-			else { A.silence++; zl_ring_push(A.out, &silence, sizeof silence, T, oseq++, ZL_AUDIO_F_SILENCE); ZL_TRACE_END("period"); continue; }
+		float acc[ZL_HW_PCM_FRAMES]; memset(acc, 0, sizeof acc);
+		int have_mic = 0; struct blk b;
+		if (!A.no_mic) {
+			uint32_t d = qdepth();
+			while (d > A.max_fill) { atomic_fetch_add_explicit(&A.qt, 1, memory_order_release); A.dropped++; d--; }   /* latency mat badhne do */
+			if (A.state == 0 && d >= A.prefill) A.state = 1;
+			if (A.state == 0) A.silence++;
+			else if (!d) {                                /* underrun */
+				A.xruns++; A.silence++; A.state = 0;
+				ZL_LOG(ZL_W, "xrun %llu: fifo khaali, chup bajaya, phir prefill %u", (unsigned long long)A.xruns, A.prefill);   /* RT-safe */
+				ZL_TRACE_INSTANT("xrun");
+			} else {
+				uint32_t t = atomic_load_explicit(&A.qt, memory_order_relaxed);
+				b = A.q[t % FIFO_N];
+				atomic_store_explicit(&A.qt, t + 1, memory_order_release);
+				have_mic = 1;
+				for (int k = 0; k < ZL_HW_PCM_FRAMES; k++) acc[k] = (float)(b.pcm.s[k] * A.gain);
+				/* "speaker pe baja" = ab (T). Latency = mic ke sample ke pal se speaker tak */
+				uint64_t lat = T > b.h.ts_ns ? (T - b.h.ts_ns) / 1000 : 0;
+				A.hist[lat > HIST_US ? HIST_US : lat]++;
+				A.lat_n++;
+				if (lat > A.lat_max) A.lat_max = lat;
+				A.played++;
+			}
 		}
-		if (!d) {                                     /* underrun */
-			A.xruns++; A.silence++; A.state = 0;
-			ZL_LOG(ZL_W, "xrun %llu: fifo khaali, chup bajaya, phir prefill %u", (unsigned long long)A.xruns, A.prefill);   /* RT-safe */
-			ZL_TRACE_INSTANT("xrun");
+		int napps = mix_apps(acc);
+		if (napps) A.mixed++;
+		if (!have_mic && !napps) {                        /* koi awaaz nahi: chup */
+			A.out_silent++;
 			zl_ring_push(A.out, &silence, sizeof silence, T, oseq++, ZL_AUDIO_F_SILENCE);
-			ZL_TRACE_END("period");
-			continue;
+		} else {
+			struct zl_hw_pcm o; limit_out(acc, &o);
+			/* monitor: ts = mic ka asli pal (taaki koi bhi poora rasta naap sake), seq = monitor ka apna */
+			zl_ring_push(A.out, &o, sizeof o, have_mic ? b.h.ts_ns : T, oseq++, have_mic ? (b.h.flags & ZL_F_DISCONT) : 0);
 		}
-		uint32_t t = atomic_load_explicit(&A.qt, memory_order_relaxed);
-		struct blk b = A.q[t % FIFO_N];
-		atomic_store_explicit(&A.qt, t + 1, memory_order_release);
-		process(&b.pcm);
-		/* "speaker pe baja" = ab (T). Latency = mic ke sample ke pal se speaker tak */
-		uint64_t lat = T > b.h.ts_ns ? (T - b.h.ts_ns) / 1000 : 0;
-		A.hist[lat > HIST_US ? HIST_US : lat]++;
-		A.lat_n++;
-		if (lat > A.lat_max) A.lat_max = lat;
-		A.played++;
-		/* monitor: ts = mic ka asli pal (taaki koi bhi poora rasta naap sake), seq = monitor ka apna */
-		zl_ring_push(A.out, &b.pcm, sizeof b.pcm, b.h.ts_ns, oseq++, b.h.flags & ZL_F_DISCONT);
 		ZL_TRACE_COUNTER("fifo", qdepth());
-		ZL_TRACE_END("period");
+	}
+	return NULL;
+}
+
+/* ---------------- play thread: apps ko jodna aur saaf karna ---------------- */
+static void app_free(struct app *a)
+{
+	zl_ring_detach(a->rd); a->rd = NULL;
+	if (a->fd >= 0) close(a->fd);
+	a->fd = -1; a->playing = 0;
+	ZL_LOG(ZL_I, "app %u (%s) hata: played %llu, underruns %llu", a->id, a->name,
+	       (unsigned long long)a->played, (unsigned long long)a->underruns);
+	atomic_store_explicit(&a->st, 0, memory_order_release);
+}
+
+static void play_accept(void)
+{
+	int c = accept4(A.play_lfd, NULL, NULL, SOCK_CLOEXEC);
+	if (c < 0) return;
+	struct ucred cr; socklen_t cl = sizeof cr;
+	char r[160];
+	int fds[2] = { -1, -1 }, nfd = 0;
+	if (getsockopt(c, SOL_SOCKET, SO_PEERCRED, &cr, &cl) || (cr.uid != getuid() && cr.uid != 0)) {
+		snprintf(r, sizeof r, "ERR why=bad reason=uid"); goto refuse;
+	}
+	struct pollfd pf = { c, POLLIN, 0 };
+	if (poll(&pf, 1, 500) <= 0) { close(c); return; }
+	char m[128]; char cb[CMSG_SPACE(4 * sizeof(int))];
+	struct iovec iov = { m, sizeof m - 1 };
+	struct msghdr mh = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = cb, .msg_controllen = sizeof cb };
+	ssize_t n = recvmsg(c, &mh, MSG_CMSG_CLOEXEC | MSG_DONTWAIT);
+	for (struct cmsghdr *cm = n > 0 ? CMSG_FIRSTHDR(&mh) : NULL; cm; cm = CMSG_NXTHDR(&mh, cm))
+		if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS) {
+			int k = (int)((cm->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+			int *in = (int *)CMSG_DATA(cm);
+			for (int j = 0; j < k; j++) { if (nfd < 2) fds[nfd++] = in[j]; else close(in[j]); }
+		}
+	if (n <= 0 || nfd != 2 || (mh.msg_flags & (MSG_CTRUNC | MSG_TRUNC))) { snprintf(r, sizeof r, "ERR why=bad reason=PLAY_+_2_fds_chahiye"); goto refuse; }
+	m[n] = 0;
+	if (strncmp(m, "PLAY", 4)) { snprintf(r, sizeof r, "ERR why=bad reason=PLAY_chahiye"); goto refuse; }
+	struct app *a = NULL;
+	for (int i = 0; i < MAX_APPS; i++) if (!atomic_load(&A.app[i].st)) { a = &A.app[i]; break; }
+	if (!a) { A.apps_refused++; snprintf(r, sizeof r, "ERR why=full reason=%d_apps_pehle_se", MAX_APPS); goto refuse; }
+	struct zl_attach_opts o = { .wait_mode = ZL_WAIT_FUTEX, .expect_format = ZL_FMT_PCM_S16_48K_1MS,
+	                            .expect_schema = zl_hw_schema_hash(ZL_FMT_PCM_S16_48K_1MS, "pcm") };
+	struct zl_ring_reader *rd;
+	int e = zl_ring_attach(fds[0], fds[1], &o, &rd);      /* seals, header, format jaanchta hai; fds dup */
+	if (e) { snprintf(r, sizeof r, "ERR why=bad reason=ring_%s", strerror(-e)); goto refuse; }
+	close(fds[0]); close(fds[1]);
+	const char *nm = strstr(m, "name=");
+	snprintf(a->name, sizeof a->name, "%s", nm ? nm + 5 : "app");
+	a->name[strcspn(a->name, " \n")] = 0;
+	for (char *q = a->name; *q; q++) if ((unsigned char)*q < 0x21 || *q == 0x7f) *q = '_';
+	a->rd = rd; a->fd = c; a->id = ++A.next_id; a->playing = 0;
+	a->played = a->underruns = a->bad = 0; a->queued = 0;
+	A.apps_total++;
+	atomic_store_explicit(&a->st, 1, memory_order_release);
+	snprintf(r, sizeof r, "OK id=%u", a->id);
+	send(c, r, strlen(r), MSG_NOSIGNAL);
+	ZL_LOG(ZL_I, "app %u (%s) juda, pid %d", a->id, a->name, (int)cr.pid);
+	return;
+refuse:
+	send(c, r, strlen(r), MSG_NOSIGNAL);
+	for (int j = 0; j < nfd; j++) close(fds[j]);
+	close(c);
+}
+
+static void *play_thread(void *arg)
+{
+	(void)arg;
+	pthread_setname_np(pthread_self(), "audio-play");
+	zl_log_thread_init("audio-play", 64);
+	while (!g_stop) {
+		struct pollfd pf[1 + MAX_APPS]; int idx[1 + MAX_APPS], n = 0;
+		pf[n].fd = A.play_lfd; pf[n].events = POLLIN; idx[n++] = -1;
+		for (int i = 0; i < MAX_APPS; i++) {
+			struct app *a = &A.app[i];
+			int st = atomic_load_explicit(&a->st, memory_order_acquire);
+			if (st == 3) { app_free(a); continue; }
+			if (st == 1) { pf[n].fd = a->fd; pf[n].events = POLLIN; idx[n++] = i; }
+		}
+		if (poll(pf, (nfds_t)n, 20) <= 0) continue;
+		if (pf[0].revents & POLLIN) play_accept();
+		for (int j = 1; j < n; j++) {
+			if (!pf[j].revents) continue;
+			struct app *a = &A.app[idx[j]];
+			char c; ssize_t r = recv(a->fd, &c, 1, MSG_DONTWAIT);
+			if (r == 0 || (r < 0 && errno != EAGAIN && errno != EINTR)) {   /* app band/crash: jo bacha hai baj jaaye */
+				int one = 1; atomic_compare_exchange_strong(&a->st, &one, 2);
+			}
+		}
 	}
 	return NULL;
 }
@@ -229,9 +392,9 @@ static void write_status(void)
 	char tmp[256]; snprintf(tmp, sizeof tmp, "%s.tmp", A.status);
 	FILE *f = fopen(tmp, "we"); if (!f) return;
 	static const char *ms[] = { "judna", "chalu", "ijazat_nahi", "zl-hwd_nahi" };
-	int on = (A.mic_state & 3) == 1;
+	int on = A.no_mic || (A.mic_state & 3) == 1;
 	fprintf(f, "state %s\nmic %s%s%s\nmic_blocks %llu\nmic_opens %llu\nmic_reconnects %llu\n",
-	        A.state ? "chal_raha" : "prefill", ms[A.mic_state & 3], on ? "" : " ", on ? "" : A.mic_why, (unsigned long long)A.mic_blocks,
+	        A.state || A.no_mic ? "chal_raha" : "prefill", A.no_mic ? "band" : ms[A.mic_state & 3], on ? "" : " ", on ? "" : A.mic_why, (unsigned long long)A.mic_blocks,
 	        (unsigned long long)A.mic_opens, (unsigned long long)A.mic_reconnects);
 	fprintf(f, "periods %llu\nplayed %llu\nsilence %llu\nxruns %llu\ndropped %llu\nlimited %llu\nlate_ticks %llu\nfifo %u\nprefill %u\n",
 	        (unsigned long long)A.periods, (unsigned long long)A.played, (unsigned long long)A.silence, (unsigned long long)A.xruns,
@@ -240,14 +403,26 @@ static void write_status(void)
 	        pct_of(A.hist, A.lat_n, 0.999), (unsigned long long)A.lat_max);
 	fprintf(f, "wake_us p50 %u p99 %u p999 %u max %llu\n", pct_of(A.whist, A.wake_n, 0.5), pct_of(A.whist, A.wake_n, 0.99),
 	        pct_of(A.whist, A.wake_n, 0.999), (unsigned long long)A.wake_max);
+	int na = 0;
+	for (int i = 0; i < MAX_APPS; i++) na += atomic_load(&A.app[i].st) != 0;
+	fprintf(f, "apps %d\napps_total %llu\napps_refused %llu\nmixed %llu\nout_silent %llu\n", na, (unsigned long long)A.apps_total,
+	        (unsigned long long)A.apps_refused, (unsigned long long)A.mixed, (unsigned long long)A.out_silent);
+	for (int i = 0; i < MAX_APPS; i++) {
+		struct app *a = &A.app[i];
+		int st = atomic_load(&a->st);
+		if (!st) continue;
+		fprintf(f, "app %u %s %s played %llu underruns %llu queued_ms %u\n", a->id, a->name,
+		        st == 1 ? (a->playing ? "chal_raha" : "prefill") : "ja_raha", (unsigned long long)a->played,
+		        (unsigned long long)a->underruns, a->queued);
+	}
 	fclose(f);
 	rename(tmp, A.status);
 }
 
 static int usage(void)
 {
-	fprintf(stderr, "zl-audiod [--hw-sock P] [--cap-sock P] [--mic NODE] [--out-sock P] [--status F]\n"
-	                "          [--gain-db G] [--limit 0..1] [--prefill N] [--max-fill N] [--cpu C] [--fifo PRIO] [--no-mlock]\n");
+	fprintf(stderr, "zl-audiod [--hw-sock P] [--cap-sock P] [--mic NODE|none] [--out-sock P] [--play-sock P] [--status F]\n"
+	                "          [--app-prefill N] [--gain-db G] [--limit 0..1] [--prefill N] [--max-fill N] [--cpu C] [--fifo PRIO] [--no-mlock]\n");
 	return 2;
 }
 
@@ -255,7 +430,9 @@ int zl_audiod_main(int argc, char **argv)
 {
 	memset(&A, 0, sizeof A);
 	A.hw_sock = ZL_HW_SOCK; A.cap_sock = ZL_CAP_APP_SOCK; A.mic = "/hw/mic/0";
-	A.out_sock = "/run/zl/audio.sock"; A.status = "/run/zl/audio";
+	A.out_sock = "/run/zl/audio.sock"; A.status = "/run/zl/audio"; A.play_sock = "/run/zl/audio-play.sock";
+	A.app_prefill = 2;
+	for (int i = 0; i < MAX_APPS; i++) A.app[i].fd = -1;
 	A.gain = 1.0; A.limit = 0.9; A.prefill = 2; A.max_fill = 0; A.cpu = -1;
 	for (int i = 1; i < argc; i++) {
 		const char *k = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
@@ -266,6 +443,8 @@ int zl_audiod_main(int argc, char **argv)
 		else if (!strcmp(k, "--cap-sock")) A.cap_sock = v;
 		else if (!strcmp(k, "--mic")) A.mic = v;
 		else if (!strcmp(k, "--out-sock")) A.out_sock = v;
+		else if (!strcmp(k, "--play-sock")) A.play_sock = v;
+		else if (!strcmp(k, "--app-prefill")) A.app_prefill = (uint32_t)atoi(v);
 		else if (!strcmp(k, "--status")) A.status = v;
 		else if (!strcmp(k, "--gain-db")) A.gain = pow(10.0, atof(v) / 20.0);
 		else if (!strcmp(k, "--limit")) A.limit = atof(v);
@@ -277,6 +456,8 @@ int zl_audiod_main(int argc, char **argv)
 	}
 	if (!A.max_fill) A.max_fill = A.prefill + 4;          /* itne se zyada bhara = latency badh rahi, purane chhodo */
 	if (A.prefill < 1 || A.prefill >= FIFO_N || A.max_fill < A.prefill || A.max_fill >= FIFO_N || A.limit <= 0 || A.limit > 1) return usage();
+	A.no_mic = !strcmp(A.mic, "none");
+	if (A.app_prefill < 1 || A.app_prefill > 64) return usage();
 	signal(SIGPIPE, SIG_IGN);
 	struct sigaction sa = { .sa_handler = on_sig };
 	sigaction(SIGTERM, &sa, NULL); sigaction(SIGINT, &sa, NULL);
@@ -293,10 +474,21 @@ int zl_audiod_main(int argc, char **argv)
 	struct zl_node_policy pol = { .n_uid = 1, .uid = { getuid() } };
 	zl_ring_server_add_node(A.srv, "/audio/out", A.out, 1000, &pol);
 
-	pthread_t mt, st;
-	pthread_create(&mt, NULL, mic_thread, NULL);
+	/* apps ka socket */
+	A.play_lfd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+	struct sockaddr_un ua = { .sun_family = AF_UNIX };
+	snprintf(ua.sun_path, sizeof ua.sun_path, "%s", A.play_sock);
+	unlink(A.play_sock);
+	if (A.play_lfd < 0 || bind(A.play_lfd, (struct sockaddr *)&ua, sizeof ua) || listen(A.play_lfd, 16)) {
+		fprintf(stderr, "zl-audiod: %s: %s\n", A.play_sock, strerror(errno)); return 1;
+	}
+	chmod(A.play_sock, 0660);
+
+	pthread_t mt = 0, st, pt;
+	if (!A.no_mic) pthread_create(&mt, NULL, mic_thread, NULL);
 	pthread_create(&st, NULL, spk_thread, NULL);
-	fprintf(stderr, "zl-audiod: mic %s, gain %.2f, limit %.2f, prefill %u, monitor %s /audio/out\n", A.mic, A.gain, A.limit, A.prefill, A.out_sock);
+	pthread_create(&pt, NULL, play_thread, NULL);
+	fprintf(stderr, "zl-audiod: mic %s, gain %.2f, limit %.2f, prefill %u, monitor %s /audio/out, apps %s\n", A.mic, A.gain, A.limit, A.prefill, A.out_sock, A.play_sock);
 	zl_service_ready();
 	int wd = zl_service_watchdog_ms();
 	uint64_t next = zl_now_ns();
@@ -306,7 +498,10 @@ int zl_audiod_main(int argc, char **argv)
 		if (zl_now_ns() >= next) { write_status(); next = zl_now_ns() + 500000000ull; }
 	}
 	pthread_join(st, NULL);
-	pthread_join(mt, NULL);
+	if (mt) pthread_join(mt, NULL);
+	pthread_join(pt, NULL);
+	for (int i = 0; i < MAX_APPS; i++) if (atomic_load(&A.app[i].st)) app_free(&A.app[i]);
+	close(A.play_lfd); unlink(A.play_sock);
 	write_status();
 	zl_ring_server_destroy(A.srv);
 	zl_ring_destroy(A.out);
