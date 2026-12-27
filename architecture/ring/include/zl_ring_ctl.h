@@ -44,11 +44,14 @@ struct zl_node_policy {
 	gid_t    gid[8];
 	uint32_t max_readers;        /* 0 = ZL_MAX_READERS */
 	uint32_t reliable;           /* 1 = is node ke readers ZL_RD_RELIABLE (sirf trusted readers wale node) */
+	uint32_t require_token;      /* 1 = OPEN ke saath cap token fd zaroori (mic, camera, location) */
 };
 
-/* optional hook (zl-capd token check yahin aayega). 0 = ijazat, -errno = mana.
-   token_fd: OPEN ke saath aaya cap token fd, ya -1. */
-typedef int (*zl_authorize_fn)(void *ctx, const struct zl_peer *peer, const char *node, int token_fd);
+/* optional hook: zl-capd token check (services/cap ka zl_cap_verify). 0 = ijazat, -errno = mana.
+   token_fd: OPEN ke saath aaya cap token fd, ya -1. rate_hz: jo rate milega (0 maanga to node ka).
+   reason: mana karne ki wajah (app ko ERROR ke saath jaati hai), khaali chhod sakte ho. */
+typedef int (*zl_authorize_fn)(void *ctx, const struct zl_peer *peer, const char *node, uint32_t rate_hz, int token_fd,
+                               char *reason, size_t reason_cap);
 
 struct zl_ring_server_opts {
 	const char     *path;            /* socket file, jaise /run/zl/hw.sock */
@@ -74,6 +77,9 @@ int  zl_ring_server_add_node(struct zl_ring_server *s, const char *node, struct 
 /* producer ne naya ring banaya (restart, config badla): node ke har reader ke liye naye ring pe reader page,
    EVENT MOVED + naye fds, purane ring ke readers free. Naya reader turant active (naye ring ka tail 0 se). */
 int  zl_ring_server_replace_node(struct zl_ring_server *s, const char *node, struct zl_ring *new_ring, uint32_t rate_hz);
+/* ijazat waapas: is uid ke (node "" = har node pe) saare streams band, client ko EVENT REVOKED.
+   Lautaata hai kitne streams band hue. */
+int  zl_ring_server_revoke(struct zl_ring_server *s, uid_t uid, const char *node);
 /* node hatao: uske har reader ko EVENT CLOSED, reader pages free */
 int  zl_ring_server_remove_node(struct zl_ring_server *s, const char *node);
 /* poll + kaam. timeout_ms: -1 = jab tak kuch na ho. 0 ya -errno. */
@@ -128,6 +134,7 @@ void zl_ring_client_destroy(struct zl_ring_client *c);
  *  - EVENT MOVED (producer ne naya ring banaya): naye ring pe chala jaata hai
  *  - server ka socket band (broker crash, zl-init restart karega): backoff ke saath reconnect + reopen
  *  - EVENT CLOSED (node jaan bujh ke hataya): -EPIPE, reconnect nahi
+ *  - EVENT REVOKED (user ne ijazat waapas li): -EPERM, reconnect nahi
  * Har badlaav ke baad pehle sample pe ZL_F_DISCONT. Recovery pop/wait bulane wale thread mein hoti hai
  * (wait har check_ms pe socket dekhta hai, kyunki mara producer futex pe kisi ko nahi jagata).
  */

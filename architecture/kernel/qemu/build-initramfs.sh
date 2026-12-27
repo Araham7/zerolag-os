@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# build-initramfs.sh: chhota busybox initramfs, jisme static cyclictest + hackbench + zl-dltest + zl-rtsetup + zl-ring test/bench/control-socket test hain.
+# build-initramfs.sh: chhota busybox initramfs, jisme static cyclictest + hackbench + zl-dltest + zl-rtsetup + zl-ring test/bench/control-socket test + zl-capd hain.
 # Output: $WORK/initramfs.cpio.gz
 set -euo pipefail
 
@@ -73,6 +73,14 @@ RING="$HERE/../../ring"
 "${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread -I"$RING/include" -I"$RING/proto" "$RING/tests/zl-ring-crash-test.c" \
   "$RING/src/zl_ring.c" "$RING/src/zl_ring_server.c" "$RING/src/zl_ring_client.c" "$RING/src/zl_ring_stream.c" "$RING/proto/zl_ring_proto.c" -o "$ROOT/usr/bin/zl-ring-crash-test"
 "${CC_PREFIX}strip" "$ROOT/usr/bin/zl-ring-test" "$ROOT/usr/bin/zl-ring-bench" "$ROOT/usr/bin/zl-ring-ctl-test" "$ROOT/usr/bin/zl-ring-crash-test"
+# zl-capd (architecture/services/cap/): ijazat ke tokens
+CAP="$HERE/../../services/cap"
+RINGSRC="$RING/src/zl_ring.c $RING/src/zl_ring_server.c $RING/src/zl_ring_client.c $RING/src/zl_ring_stream.c $RING/proto/zl_ring_proto.c"
+CAPINC="-I$CAP/include -I$RING/include -I$RING/proto"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static $CAPINC "$CAP/zl-capd.c" "$CAP/src/zl_capd.c" "$RING/proto/zl_ring_proto.c" -o "$ROOT/usr/bin/zl-capd"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static $CAPINC "$CAP/zl-cap.c" "$CAP/src/zl_cap.c" "$RING/proto/zl_ring_proto.c" -o "$ROOT/usr/bin/zl-cap"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $CAPINC "$CAP/tests/zl-cap-test.c" "$CAP/src/zl_cap.c" "$CAP/src/zl_capd.c" $RINGSRC -o "$ROOT/usr/bin/zl-cap-test"
+"${CC_PREFIX}strip" "$ROOT/usr/bin/zl-capd" "$ROOT/usr/bin/zl-cap" "$ROOT/usr/bin/zl-cap-test"
 
 ( cd "$ROOT" && find . -print0 | cpio --null -o -H newc --owner root:root 2>/dev/null ) | gzip -9 > "$WORK/initramfs.cpio.gz"
 ls -lh "$WORK/initramfs.cpio.gz"

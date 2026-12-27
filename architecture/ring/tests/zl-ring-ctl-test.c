@@ -47,9 +47,9 @@ static int count_fds(void)
 
 /* ---------------- server + producer threads ---------------- */
 
-static int auth_token(void *ctx, const struct zl_peer *p, const char *node, int token_fd)
+static int auth_token(void *ctx, const struct zl_peer *p, const char *node, uint32_t rate, int token_fd, char *why, size_t wc)
 {
-	(void)ctx; (void)p;
+	(void)ctx; (void)p; (void)rate; (void)why; (void)wc;
 	if (strcmp(node, "/test/token")) return 0;
 	struct stat st;
 	if (token_fd < 0 || fstat(token_fd, &st) || !S_ISFIFO(st.st_mode)) return -EPERM;   /* stub: zl-capd baad mein */
@@ -542,14 +542,14 @@ int main(int argc, char **argv)
 	struct zl_ring_server_opts so = { .path = SOCK, .name = "zl-ring-ctl-test", .max_clients = 16,
 	                                  .hello_timeout_ms = 300, .authorize = auth_token };
 	if (zl_ring_server_create(&so, &srv)) { printf("server create fail\n"); return 99; }
-	struct zl_node_policy any = { .any = 1 }, two = { .any = 1, .max_readers = 2 };
+	struct zl_node_policy any = { .any = 1 }, two = { .any = 1, .max_readers = 2 }, tok = { .any = 1, .require_token = 1 };
 	struct zl_node_policy sec = { .n_uid = 1, .uid = { 4242 } }, staff = { .n_gid = 1, .gid = { 4343 } };
 	zl_ring_server_add_node(srv, "/test/counter", r_counter, 1000, &any);
 	zl_ring_server_add_node(srv, "/test/secret", r_secret, 1000, &sec);
 	zl_ring_server_add_node(srv, "/test/staff", r_staff, 1000, &staff);
 	zl_ring_server_add_node(srv, "/test/slow", r_slow, 100, &any);
 	zl_ring_server_add_node(srv, "/test/two", r_two, 1000, &two);
-	zl_ring_server_add_node(srv, "/test/token", r_token, 1000, &any);
+	zl_ring_server_add_node(srv, "/test/token", r_token, 1000, &tok);
 	zl_ring_server_add_node(srv, "/test/gone", r_gone, 1000, &any);
 	chmod(SOCK, 0666);
 	pthread_t ts, tp;

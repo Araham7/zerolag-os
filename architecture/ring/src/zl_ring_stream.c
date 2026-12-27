@@ -63,6 +63,7 @@ static int handle_events(struct zl_stream *s)
 			continue;
 		}
 		if (ev.kind == ZL_EV_CLOSED) { s->fatal = -EPIPE; return s->fatal; }
+		if (ev.kind == ZL_EV_REVOKED) { s->fatal = -EPERM; return s->fatal; }   /* ijazat gayi: reconnect nahi */
 		if (ev.kind == ZL_EV_MOVED && ev.data_fd >= 0 && ev.page_fd >= 0) {
 			struct zl_attach_opts ao = { .wait_mode = s->o.open.wait_mode, .spin_ns = s->o.open.spin_ns,
 			                             .history = ZL_RING_MAX_SLOTS, .expect_schema = s->o.open.expect_schema };

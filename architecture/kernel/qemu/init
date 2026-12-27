@@ -25,7 +25,7 @@
 #   zl.test=svc                 -> zl-init services ka test (zl.svcdir=/etc/zl/test-services ke saath):
 #                                  halat table, scheduler/CPU check, kill pe restart, overrun ginti
 #   zl.test=ring                -> zl-ring (architecture/ring/) ka test: zl-ring-test (correctness),
-#                                  zl-ring-ctl-test (control socket), zl-ring-crash-test (crash handling),
+#                                  zl-ring-ctl-test (control socket), zl-ring-crash-test (crash handling), zl-cap-test (zl-capd tokens),
 #                                  aur zl-ring-bench (latency, producer/reader RT CPUs pe), idle + load.
 #                                  zl.ringn=N: correctness samples (default 200000)
 #   zl.hkfix=1                  -> partition ke baad unbound kernel threads aur workqueue ko
@@ -247,6 +247,8 @@ if [ "$TEST" = ring ]; then
   zl-ring-ctl-test 100000; echo "(exit $?)"
   echo; echo "===== [1c/3] zl-ring-crash-test: broker kill -9, beech write mein maut, MOVED, CLOSED ====="
   zl-ring-crash-test; echo "(exit $?)"
+  echo; echo "===== [1d/3] zl-cap-test: ijazat ke tokens (zl-capd + zl-ring server) ====="
+  zl-cap-test 2>/dev/null; echo "(exit $?)"
   ring_bench() {
     for m in spin hybrid futex; do zl-ring-bench -m $m -r 1000 -n $((DUR * 1000)) -p "$A" -c "$B" -f 80; done
   }

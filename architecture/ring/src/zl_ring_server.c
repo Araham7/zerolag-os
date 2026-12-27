@@ -231,6 +231,27 @@ int zl_ring_server_replace_node(struct zl_ring_server *s, const char *node, stru
 	return 0;
 }
 
+int zl_ring_server_revoke(struct zl_ring_server *s, uid_t uid, const char *node)
+{
+	int n = 0;
+	for (uint32_t i = 0; i < s->max_clients; i++) {
+		struct client *c = &s->cl[i];
+		if (c->fd < 0 || c->peer.uid != uid) continue;
+		for (int k = 0; c->fd >= 0 && k < ZL_CTL_MAX_STREAMS; k++) {
+			struct stream *st = &c->st[k];
+			if (!st->used || (node && node[0] && strcmp(s->nodes[st->node].name, node))) continue;
+			uint64_t id = st->id;
+			free_stream(s, st); n++;
+			struct zl_msg_builder b;
+			zl_mb_init(&b, ZL_MSG_EVENT, 0, 0);
+			zl_mb_u64(&b, ZL_T_STREAM_ID, id);
+			zl_mb_u32(&b, ZL_T_EVENT_KIND, ZL_EV_REVOKED);
+			if (send_msg(s, c, &b, NULL, 0)) break;
+		}
+	}
+	return n;
+}
+
 int zl_ring_server_remove_node(struct zl_ring_server *s, const char *node)
 {
 	int ni = find_node(s, node);
@@ -277,9 +298,18 @@ static void on_open(struct zl_ring_server *s, struct client *c, const struct zl_
 		s->stats.open_errors++;
 		send_error(s, c, rq, EPERM, "uid %u ko %s ki ijazat nahi", (unsigned)c->peer.uid, n->name); return;
 	}
-	if (s->authorize) {
-		int e = s->authorize(s->auth_ctx, &c->peer, n->name, token_fd);
-		if (e) { s->stats.open_errors++; send_error(s, c, rq, -e > 0 ? -e : EPERM, "token se ijazat nahi mili"); return; }
+	if (n->pol.require_token && token_fd < 0) {
+		s->stats.open_errors++; send_error(s, c, rq, EPERM, "%s ke liye ijazat ka token chahiye", n->name); return;
+	}
+	if (s->authorize && (token_fd >= 0 || n->pol.require_token)) {
+		char why[ZL_REASON_MAX + 1] = "";
+		int e = s->authorize(s->auth_ctx, &c->peer, n->name, m->rate_hz ? m->rate_hz : n->rate_hz, token_fd, why, sizeof why);
+		if (e) {
+			s->stats.open_errors++;
+			int code = -e > 0 ? -e : EPERM;
+			send_error(s, c, rq, code, "%s", why[0] ? why : "token se ijazat nahi mili");
+			return;
+		}
 	}
 	if (m->rate_hz > n->rate_hz) {
 		s->stats.open_errors++;

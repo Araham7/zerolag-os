@@ -29,7 +29,11 @@ enum zl_msg_type {
 	ZL_MSG_PING = 11, ZL_MSG_PONG = 12,
 	ZL_MSG_EVENT = 13,
 	ZL_MSG_ERROR = 14,
-	ZL_MSG_TYPE_MAX = 14
+	/* zl-capd (services/cap): wahi framing, naye types */
+	ZL_MSG_CAP_REQ = 15, ZL_MSG_CAP_GRANT = 16,      /* app: token maango / token fd mila */
+	ZL_MSG_CAP_VERIFY = 17, ZL_MSG_CAP_OK = 18,      /* broker: token fd check karo / sahi hai */
+	ZL_MSG_CAP_REVOKE = 19, ZL_MSG_CAP_REVOKE_ACK = 20, /* admin revoke; capd se brokers ko event bhi */
+	ZL_MSG_TYPE_MAX = 20
 };
 
 #define ZL_TAG_OPTIONAL 0x8000u        /* bit 15: anjaan ho to ignore */
@@ -42,7 +46,8 @@ enum zl_tag {
 	ZL_T_POLICY = 15, ZL_T_SAMPLE_FORMAT = 16, ZL_T_CLOCK_ID = 17, ZL_T_SCHEMA_HASH = 18,
 	ZL_T_FD_ROLE = 19, ZL_T_CODE = 20, ZL_T_REASON = 21, ZL_T_EVENT_KIND = 22,
 	ZL_T_HEAD = 23, ZL_T_DROPPED = 24, ZL_T_WAKES = 25, ZL_T_LOST = 26, ZL_T_POPS = 27,
-	ZL_T_TAG_MAX = 27
+	ZL_T_UID = 28, ZL_T_VERBS = 29, ZL_T_EXPIRES_MS = 30, ZL_T_TOKEN_ID = 31,
+	ZL_T_TAG_MAX = 31
 };
 
 enum zl_fd_role { ZL_FD_DATA = 1, ZL_FD_READER_PAGE = 2, ZL_FD_CAP_TOKEN = 3 };
@@ -63,11 +68,13 @@ struct zl_msg {
 	uint8_t  type;
 	uint32_t req_id;
 	uint32_t n_fds;
-	uint32_t have;                     /* bit (tag) = ye tag aaya (tag 1..27) */
+	uint32_t have;                     /* bit (tag) = ye tag aaya (tag 1..31) */
 	uint32_t proto_min, proto_max, proto, features;
 	uint32_t rate_hz, wait_mode, history;
 	uint32_t reader_idx, slot_size, slot_count, policy, sample_format, clock_id;
 	uint32_t code, event_kind;
+	uint32_t uid, verbs, expires_ms;
+	uint64_t token_id;
 	uint64_t stream_id, schema_hash;
 	uint64_t head, dropped, wakes, lost, pops;
 	uint32_t n_fd_roles, fd_role[ZL_MAX_FD_ROLES];

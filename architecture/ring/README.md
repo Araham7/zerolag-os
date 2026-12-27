@@ -10,6 +10,8 @@ zl-ring ZeroLag OS ka "data ka highway" hai: ek producer shared memory ring mein
 
 **Crash handling (M6, 27 Dec):** app ke liye `zl_stream_open/pop/wait` ([`zl_ring_stream.c`](src/zl_ring_stream.c)): broker mare to backoff ke saath khud reconnect + reopen, producer naya ring banaye (`zl_ring_server_replace_node`) to `EVENT MOVED`, node hataya to `-EPIPE`, aur badlaav ke baad pehle sample pe `ZL_F_DISCONT` ([result](../kernel/qemu/results/2026-12-27-zl-ring-crash.md), 6/6 pass). dmabuf abhi nahi.
 
+**Ijazat ke tokens (M5, 27 Dec):** node pe `require_token = 1` ho to OPEN ke saath zl-capd ka token chahiye; [`services/cap/`](../services/cap/README.md) ka `zl_cap_ring_authorize` hook ke roop mein, aur revoke pe `zl_ring_server_revoke()` + `EVENT REVOKED` (`zl_stream` ko `-EPERM`) ([result](../kernel/qemu/results/2026-12-27-zl-capd.md)).
+
 ```bash
 cd architecture/ring
 make test     # data plane (10 lakh samples) + control socket + crash tests

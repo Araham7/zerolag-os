@@ -19,6 +19,8 @@ static const struct { uint8_t kind; uint16_t max; } tag_info[ZL_T_TAG_MAX + 1] =
 	[ZL_T_REASON] = { K_STR, ZL_REASON_MAX }, [ZL_T_EVENT_KIND] = { K_U32, 4 },
 	[ZL_T_HEAD] = { K_U64, 8 }, [ZL_T_DROPPED] = { K_U64, 8 }, [ZL_T_WAKES] = { K_U64, 8 },
 	[ZL_T_LOST] = { K_U64, 8 }, [ZL_T_POPS] = { K_U64, 8 },
+	[ZL_T_UID] = { K_U32, 4 }, [ZL_T_VERBS] = { K_U32, 4 }, [ZL_T_EXPIRES_MS] = { K_U32, 4 },
+	[ZL_T_TOKEN_ID] = { K_U64, 8 },
 };
 
 static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
@@ -39,6 +41,8 @@ static void *field(struct zl_msg *m, uint16_t tag)
 	case ZL_T_HEAD: return &m->head;             case ZL_T_DROPPED: return &m->dropped;
 	case ZL_T_WAKES: return &m->wakes;           case ZL_T_LOST: return &m->lost;
 	case ZL_T_POPS: return &m->pops;
+	case ZL_T_UID: return &m->uid;               case ZL_T_VERBS: return &m->verbs;
+	case ZL_T_EXPIRES_MS: return &m->expires_ms; case ZL_T_TOKEN_ID: return &m->token_id;
 	case ZL_T_CLIENT_NAME: return m->client_name; case ZL_T_SERVER_NAME: return m->server_name;
 	case ZL_T_NODE: return m->node;              case ZL_T_REASON: return m->reason;
 	}
@@ -183,6 +187,7 @@ int zl_msg_recv(int sock, void *buf, size_t cap, int *fds, int *nfds)
 const char *zl_msg_type_name(int t)
 {
 	static const char *n[] = { "?", "HELLO", "HELLO_ACK", "OPEN", "OPEN_ACK", "START", "START_ACK", "CLOSE",
-	                           "CLOSE_ACK", "STATS_REQ", "STATS", "PING", "PONG", "EVENT", "ERROR" };
+	                           "CLOSE_ACK", "STATS_REQ", "STATS", "PING", "PONG", "EVENT", "ERROR",
+	                           "CAP_REQ", "CAP_GRANT", "CAP_VERIFY", "CAP_OK", "CAP_REVOKE", "CAP_REVOKE_ACK" };
 	return (t > 0 && t <= ZL_MSG_TYPE_MAX) ? n[t] : "?";
 }

@@ -7,7 +7,7 @@ Hardware Tree ke upar baithne wali daemons. Har service zl-init se apne RT contr
 - [`admit/`](admit/)
 - [`audio/`](audio/)
 - [`camd/`](camd/)
-- [`cap/`](cap/)
+- [`cap/`](cap/): zl-capd, ijazat ke tokens (bana, 27 Dec)
 - [`fingerprint/`](fingerprint/)
 - [`gnss/`](gnss/)
 - [`link/`](link/)
