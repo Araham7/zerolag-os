@@ -41,8 +41,8 @@ flowchart TB
 | Frame scheduler (vblank - margin pe jaagna) + damage tracking + SCHED_FIFO/CPU pin | ho gaya (QEMU TCG): render 12 se 1 ms, touch->flip max 25.7 se 17.8 ms, 0 deadline miss (margin 5 ms) | [`src/frame-scheduler.c`](src/frame-scheduler.c), [result](qemu/results/2026-12-27-frame-scheduler.md) |
 | `zl-display` protocol v0 + `libzl-display` + pehla app (drawing demo) | ho gaya (QEMU TCG): touch->app->flip p50 12.6 ms, 301 touch app tak, 295 commits | [`protocol/`](protocol/README.md), [result](qemu/results/2026-12-27-zl-display-app.md) |
 | zl-ui toolkit v0 (`libzl-ui`): text, label, button, slider, toggle, column layout | ho gaya (QEMU TCG): Settings screen touch se chali, touch->app->flip p50 12.5 ms | [`ui/`](ui/README.md), [result](qemu/results/2026-12-27-zl-ui.md) | |
-| LVGL backend (zl-display ka client) | baaki (agla kadam) |
-| Wayland bridge (Qt/Flutter) | baaki | |
+| LVGL 9.6.1 zl-display ke app ki tarah (`zl-lvgl`) | ho gaya (QEMU TCG): slider, switch, button touch se; touch->app->flip p50 15.0 ms | [`lvgl/`](lvgl/README.md), [result](qemu/results/2026-12-27-lvgl.md) |
+| Wayland bridge (Qt/Flutter) | baaki (agla kadam, Araham se poochh ke) | |
 
 ## Folders
 
@@ -52,6 +52,7 @@ flowchart TB
 - [`input/`](input/)
 - [`protocol/`](protocol/README.md): zl-display protocol, `libzl-display`, aur `zl-display-demo` app.
 - [`ui/`](ui/README.md): zl-ui toolkit (`libzl-ui`) aur `zl-ui-demo` app.
+- [`lvgl/`](lvgl/README.md): LVGL ko zl-display pe chalane wala `zl-lvgl` app.
 - [`render/`](render/)
 
 Pura design: [`docs/architecture.md`](../../docs/architecture.md), section "Layer 6: zl-compositor (display + input)".

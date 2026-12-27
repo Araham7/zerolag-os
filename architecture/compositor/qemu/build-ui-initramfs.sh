@@ -38,6 +38,13 @@ make -C "$HERE/../protocol" CROSS_COMPILE="$CC_PREFIX" >/dev/null
 make -C "$HERE/../ui" CROSS_COMPILE="$CC_PREFIX" >/dev/null
 cp "$HERE/../src/zl-compositor" "$HERE/../protocol/zl-display-demo" "$HERE/../ui/zl-ui-demo" "$ROOT/usr/bin/"
 "${CC_PREFIX}strip" "$ROOT/usr/bin/zl-compositor" "$ROOT/usr/bin/zl-display-demo" "$ROOT/usr/bin/zl-ui-demo"
+# LVGL app sirf tab, jab LVGL ka source pehle se laaya gaya ho (../lvgl/fetch-lvgl.sh)
+if [ -f "$WORK/src/lvgl-${LVGL_VER:-9.6.1}/lvgl.h" ]; then
+  make -C "$HERE/../lvgl" CROSS_COMPILE="$CC_PREFIX" WORK="$WORK" -j"$JOBS" >/dev/null
+  cp "$HERE/../lvgl/zl-lvgl" "$ROOT/usr/bin/"; "${CC_PREFIX}strip" "$ROOT/usr/bin/zl-lvgl"
+else
+  echo ">> LVGL source nahi mila, zl-lvgl chhod diya (../lvgl/fetch-lvgl.sh chalao)"
+fi
 install -m 755 "$HERE/init" "$ROOT/init"
 ( cd "$ROOT" && find . | cpio -o -H newc --quiet | gzip -9 > "$WORK/initramfs-ui.cpio.gz" )
 ls -lh "$WORK/initramfs-ui.cpio.gz"

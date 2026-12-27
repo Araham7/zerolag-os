@@ -66,7 +66,8 @@ Har phase ke aakhir mein ek gate hai, jo pass hue bina aage nahi badhna. Phase 0
 | zl-compositor frame scheduler + damage tracking | ho gaya (QEMU TCG): touch->flip p50 20 se 12.4 ms, max 25.7 se 17.8 ms, 0 deadline miss | [result](architecture/compositor/qemu/results/2026-12-27-frame-scheduler.md) |
 | zl-display protocol v0 + `libzl-display` + pehla app (drawing demo) | ho gaya (QEMU TCG): app ki window, touch app tak, touch->app->flip p50 12.6 ms | [protocol](architecture/compositor/protocol/README.md), [result](architecture/compositor/qemu/results/2026-12-27-zl-display-app.md) |
 | zl-ui toolkit v0 (`libzl-ui`, C, bina library): text, button, slider, toggle | ho gaya (QEMU TCG): Settings screen touch se chali | [ui](architecture/compositor/ui/README.md), [result](architecture/compositor/qemu/results/2026-12-27-zl-ui.md) |
-| Aage UI: LVGL, phir Qt/Flutter (Wayland bridge se) | baaki | [`architecture/compositor/`](architecture/compositor/README.md) | [`architecture/compositor/`](architecture/compositor/README.md) |
+| LVGL 9.6.1 tumhare compositor pe (`zl-lvgl`) | ho gaya (QEMU TCG): wahi Settings test, touch->app->flip p50 15.0 ms | [lvgl](architecture/compositor/lvgl/README.md), [result](architecture/compositor/qemu/results/2026-12-27-lvgl.md) |
+| Qt/Flutter ke liye Wayland bridge | baaki | [`architecture/compositor/`](architecture/compositor/README.md) | [`architecture/compositor/`](architecture/compositor/README.md) |
 | Asli latency number (arm64 KVM ya phone) | baaki | |
 | `zl-rt-power`, power policy | baaki | |
 | `zl-init`: PID 1 ka pehla version (C) | ho gaya (QEMU TCG): mounts, boot pe zl-rtsetup, main program, orphans saaf (0 zombie), respawn, power off; galat boot line pe bhi boot chalta hai | [code](architecture/init/zl-init/README.md), [result](architecture/kernel/qemu/results/2026-12-27-zl-init.md) |

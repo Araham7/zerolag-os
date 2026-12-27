@@ -16,6 +16,7 @@ ARGS="--frames $FRAMES --hold $HOLD --margin-us $MARGIN --rt-prio $RTPRIO --cpu 
 APPBIN=
 [ "$APP" = demo ] && APPBIN=zl-display-demo
 [ "$APP" = ui ] && APPBIN=zl-ui-demo
+[ "$APP" = lvgl ] && APPBIN=zl-lvgl
 if [ -n "$APPBIN" ]; then
   # compositor apps ke liye socket kholta hai, phir app judta hai
   zl-compositor $ARGS --server &
