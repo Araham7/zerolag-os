@@ -12,6 +12,9 @@
 #   zl.hk=0,1                   -> noise test ka hackbench load sirf in CPUs pe
 #                                  (default: online CPUs mein se zl.cpus ke alawa)
 #   zl.dlspec=a:2000:10000:10000:1500,b:...  -> dl test ke tasks (name:runtime:deadline:period:work, us)
+#   zl.test=part                -> har RT CPU ka apna cpuset partition (apna root domain, apna DL
+#                                  hisaab): per-CPU admission, ek CPU pe pin, ek CPU ka load doosre pe
+#   zl.part=root                -> part test ka partition type: root (default) ya isolated
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev 2>/dev/null
@@ -20,7 +23,7 @@ mkdir -p /dev/shm && mount -t tmpfs shm /dev/shm   # cyclictest ko shm_open chah
 mount -t debugfs none /sys/kernel/debug 2>/dev/null
 mount -t tracefs none /sys/kernel/tracing 2>/dev/null
 
-TEST=baseline; DUR=30; CPUS=; HK=
+TEST=baseline; DUR=30; CPUS=; HK=; PART=root
 DLSPEC=audio1:2000:10000:10000:1500,audio2:2000:10000:10000:1500,touch:300:1000:1000:200
 for a in $(cat /proc/cmdline); do
   case "$a" in
@@ -29,6 +32,7 @@ for a in $(cat /proc/cmdline); do
     zl.cpus=*) CPUS="${a#zl.cpus=}";;
     zl.hk=*)   HK="${a#zl.hk=}";;
     zl.dlspec=*) DLSPEC="${a#zl.dlspec=}";;
+    zl.part=*) PART="${a#zl.part=}";;
   esac
 done
 # /init khud housekeeping CPUs pe chalta hai (isolcpus wale CPU uske mask mein nahi hote),
@@ -114,6 +118,79 @@ if [ "$TEST" = dl ]; then
   load_stop
   echo; echo "===== [7/7] overrun check: work 1.5 ms > runtime 1 ms (miss aane chahiye), 10s ====="
   zl-dltest run 10 "$CPUS" over:1000:10000:10000:1500
+  echo; echo "===== done ====="
+  sync
+  poweroff -f
+fi
+
+if [ "$TEST" = part ]; then
+  # Har RT CPU (jaise 2 aur 3) ka apna cgroup v2 cpuset partition. "root" partition ka
+  # matlab: kernel us CPU ka alag root domain banata hai, aur SCHED_DEADLINE ki bandwidth
+  # (admission) root domain ke hisaab se hoti hai. To har CPU ka apna DL hisaab.
+  hk_default
+  SPECS=$(echo "$DLSPEC" | tr ',' ' ')
+  CG=/sys/fs/cgroup
+  mkdir -p $CG && mount -t cgroup2 none $CG
+  echo +cpuset > $CG/cgroup.subtree_control
+  RTL=$(cpulist "$CPUS" | tr '\n' ' ')
+  A=$(echo $RTL | cut -d' ' -f1); B=$(echo $RTL | cut -d' ' -f2)
+  echo "partition type: $PART, RT CPUs: $RTL, housekeeping: ${HK:-sab}"
+  echo "dl tasks (har CPU pe): $SPECS"
+
+  # Har CPU ka root domain DL hisaab, /sys/kernel/debug/sched/debug se:
+  # total_bw = us root domain mein kitni DL bandwidth li ja chuki (1.0 = ek poora CPU)
+  dlbw() {
+    awk '/^dl_rq\[/{c=$1} /\.dl_bw->total_bw/{printf "  %s total_bw=%.3f\n", c, $NF/1048576}' \
+      /sys/kernel/debug/sched/debug
+  }
+  # incg CGROUP cmd...: process ko pehle us cgroup mein daalo, phir cmd chalao
+  incg() { cg="$CG/$1"; shift; sh -c 'echo $$ > "$0/cgroup.procs" && exec "$@"' "$cg" "$@"; }
+
+  echo; echo "===== [0/6] DL hisaab partition se pehle ====="
+  dlbw
+  echo; echo "===== [1/6] partition banana ====="
+  for c in $RTL; do
+    mkdir -p $CG/zl-rt$c
+    echo $c > $CG/zl-rt$c/cpuset.cpus
+    echo $PART > $CG/zl-rt$c/cpuset.cpus.partition 2>/dev/null || echo "!! zl-rt$c: partition likhna mana"
+    echo "zl-rt$c: cpus=$(cat $CG/zl-rt$c/cpuset.cpus.effective) partition=$(cat $CG/zl-rt$c/cpuset.cpus.partition)"
+  done
+  echo "root cgroup: cpus.effective=$(cat $CG/cpuset.cpus.effective) cpus.isolated=$(cat $CG/cpuset.cpus.isolated 2>/dev/null)"
+  echo "DL hisaab partition ke baad:"; dlbw
+
+  echo; echo "===== [2/6] admission har CPU pe alag: 2 ms / 10 ms tasks ====="
+  for c in $RTL; do echo "-- CPU $c (zl-rt$c)"; incg zl-rt$c zl-dltest admit $c 2000 10000; done
+
+  echo; echo "===== [3/6] CPU $A pe 4 task chal rahe, tab CPU $A aur $B pe admission ====="
+  incg zl-rt$A zl-dltest run $((DUR/2+5)) $A h1:2000:10000:10000:100 h2:2000:10000:10000:100 \
+    h3:2000:10000:10000:100 h4:2000:10000:10000:100 > /tmp/hold.txt 2>&1 &
+  HOLD=$!; sleep 3
+  echo "DL hisaab (CPU $A pe 4 x 0.2 chal rahe):"; dlbw
+  echo "-- CPU $A (bhara hua)"; incg zl-rt$A zl-dltest admit $A 2000 10000
+  echo "-- CPU $B (khaali)";   incg zl-rt$B zl-dltest admit $B 2000 10000
+  wait $HOLD; echo "-- CPU $A ke 4 task:"; grep -E '^h[0-9]|RESULT' /tmp/hold.txt
+
+  echo; echo "===== [4/6] ek CPU pe pin (CPU $A, root domain bhi sirf $A) ====="
+  incg zl-rt$A zl-dltest pin $A $A
+
+  echo; echo "===== [5/6] dono CPU pe tasks saath, ${DUR}s: CPU $A aur $B idle ====="
+  for c in $A $B; do incg zl-rt$c zl-dltest run $DUR $c $SPECS > /tmp/run$c.txt 2>&1 & done
+  wait
+  for c in $A $B; do echo "-- CPU $c"; cat /tmp/run$c.txt; done
+
+  echo; echo "===== [6/6] CPU $A pe shor (CFS hog + budget se zyada maangne wala DL task), CPU $B pe wahi tasks, ${DUR}s ====="
+  incg zl-rt$A setsid zl-dltest hog $A & HOG=$!
+  incg zl-rt$A zl-dltest run $DUR $A over:1000:10000:10000:1500 > /tmp/run$A.txt 2>&1 & OVER=$!
+  incg zl-rt$B zl-dltest run $DUR $B $SPECS > /tmp/run$B.txt 2>&1
+  wait $OVER 2>/dev/null
+  kill -9 $HOG 2>/dev/null; pkill -9 -f 'zl-dltest hog' 2>/dev/null; wait $HOG 2>/dev/null
+  for c in $A $B; do echo "-- CPU $c"; cat /tmp/run$c.txt; done
+
+  echo; echo "===== partition hatana: DL hisaab wapas pehle jaisa? ====="
+  for c in $RTL; do echo member > $CG/zl-rt$c/cpuset.cpus.partition; rmdir $CG/zl-rt$c; done
+  dlbw
+  echo; echo "kernel WARN/BUG: $(dmesg | grep -cE 'WARNING:|BUG:|lockup')"
+  dmesg | grep -E 'WARNING:|BUG:' | head -5
   echo; echo "===== done ====="
   sync
   poweroff -f

@@ -12,6 +12,7 @@ flowchart LR
     F --> G["/init: cyclictest<br/>idle + hackbench load"]
     F --> N["/init (zl.test=noise):<br/>osnoise + timerlat"]
     F --> DL["/init (zl.test=dl):<br/>zl-dltest SCHED_DEADLINE"]
+    F --> PT["/init (zl.test=part):<br/>har RT CPU ka cpuset partition"]
     G --> H["qemu-boot.log"]
     N --> H
     DL --> H
@@ -25,7 +26,7 @@ flowchart LR
 | [`build-kernel.sh`](build-kernel.sh) | zl-kernel shallow clone, defconfig + fragment merge, har option check, `Image` build |
 | [`build-initramfs.sh`](build-initramfs.sh) | busybox 1.36.1, rt-tests 2.5 (cyclictest, hackbench), libnuma 2.0.18, aur apna `zl-dltest`, sab static arm64, phir `initramfs.cpio.gz` |
 | [`zl-dltest.c`](zl-dltest.c) | apna SCHED_DEADLINE test: periodic DL tasks (miss, lateness, overrun), admission, pin, CPU hog |
-| [`init`](init) | initramfs ka `/init`: RT check, cyclictest idle, phir cyclictest + hackbench load, phir poweroff. `zl.test=noise` pe osnoise + timerlat, `zl.test=dl` pe SCHED_DEADLINE test |
+| [`init`](init) | initramfs ka `/init`: RT check, cyclictest idle, phir cyclictest + hackbench load, phir poweroff. `zl.test=noise` pe osnoise + timerlat, `zl.test=dl` pe SCHED_DEADLINE test, `zl.test=part` pe har RT CPU ka alag cpuset partition aur DL test |
 | [`run-qemu.sh`](run-qemu.sh) | `qemu-system-aarch64 -M virt`, arm64 host pe KVM, warna TCG; log `qemu-boot.log` mein. `ZL_ISOL` se RT cores ki boot line |
 | [`results/`](results/) | har run ka result, ek file ek din/badlaav ke liye |
 
@@ -57,6 +58,8 @@ Kaam ke variables (sab optional):
 - `ZL_TEST=noise`: cyclictest ki jagah osnoise + timerlat (neeche dekho)
 - `ZL_TEST=dl`: SCHED_DEADLINE test (neeche dekho). Tasks badalne ho to `EXTRA="zl.dlspec=a:2000:10000:10000:300,b:500:5000:5000:100"` (name:runtime:deadline:period:work, microseconds)
 - `ZL_ISOL=2-3`: ye CPUs RT ke liye alag. Script khud boot line banata hai: `isolcpus=managed_irq,domain,2-3 nohz_full=2-3 rcu_nocbs=2-3 irqaffinity=0,1` (housekeeping = baaki CPUs), aur `ZL_CPUS` default `ZL_ISOL` ho jata hai
+- `ZL_ISOL_DOMAIN=0`: `isolcpus` se `domain` hatao (sirf `managed_irq` bache). `ZL_TEST=part` ke liye zaroori, kyunki boot wala `domain` alagaav aur cpuset partition saath nahi chalte
+- `ZL_TEST=part`: har RT CPU ka apna cpuset partition, per-CPU DL test (neeche dekho). `ZL_PART=isolated` se partition type badlo (default `root`)
 - `EXTRA="..."`: kernel cmdline mein aur cheezein
 
 ## RT cores alag karna aur noise naapna
@@ -118,6 +121,36 @@ Do baatein jo test se pata chali:
 
 Result: [`results/2026-12-27-sched-deadline.md`](results/2026-12-27-sched-deadline.md). Admission, pin ke niyam aur overrun signal sahi; miss ke number TCG ke hain (emulator ka overhead budget kha jaata hai), asli number KVM/phone pe.
 
+## Har RT CPU ka alag DL hisaab (`zl.test=part`)
+
+`zl.test=dl` mein CPU 2-3 ek root domain the, to DL task ek CPU pe pin nahi hota tha. Ab boot ke baad `/init` har RT CPU ka cgroup v2 cpuset partition banata hai (`zl-rt2`: CPU 2, `zl-rt3`: CPU 3, `cpuset.cpus.partition = root`). Har partition ka apna root domain, to apna DL hisaab.
+
+```mermaid
+flowchart LR
+    subgraph HK["root cgroup: CPU 0-1"]
+        I["/init, normal kaam"]
+    end
+    subgraph P2["zl-rt2: CPU 2 (root partition)"]
+        A2["audio1 + touch DL<br/>max ~0.95"]
+    end
+    subgraph P3["zl-rt3: CPU 3 (root partition)"]
+        A3["audio1 + touch DL<br/>max ~0.95"]
+    end
+```
+
+```bash
+ZL_TEST=part ZL_ISOL=2-3 ZL_ISOL_DOMAIN=0 ./run-qemu.sh
+```
+
+6 hisse: partition banana aur har CPU ka `dl_bw->total_bw` dikhana, admission har CPU pe, CPU 2 bhara hote hue CPU 2 aur 3 pe admission, ek CPU pe pin, dono CPU pe tasks saath, aur CPU 2 pe shor (CFS busy loop + budget se zyada maangne wala DL task) ke saath CPU 3 ke tasks. Aakhir mein partition hata ke check ki hisaab wapas pehle jaisa hua.
+
+Jo pata chala ([result](results/2026-12-27-cpuset-partition.md)):
+
+- Har CPU pe 2 ms / 10 ms ke 4 task mile, 5th `EBUSY` (1.0 - fair_server 0.05 = 0.95). CPU 2 bhara ho tab bhi CPU 3 pe 4.
+- Affinity {2} pe DL ok (pehle `EPERM`), aur `moves` = 0.
+- Boot line mein `isolcpus=domain` ho to partition `root invalid (partition config conflicts with housekeeping setup)`. Isliye `ZL_ISOL_DOMAIN=0`.
+- `isolated` partition (`ZL_PART=isolated`) mein CPU 2-3 phir ek hisaab mein, ek CPU pe DL `EPERM`. DL ke liye `root` hi.
+
 ## Numbers ko kaise padhna hai
 
 Ye sabse zaroori baat hai: **x86 laptop pe QEMU arm64 ko TCG se emulate karta hai.** Har guest instruction software mein translate hoti hai, aur guest ka "timer" host ke scheduler pe chalta hai. Isliye TCG mein cyclictest ka number milliseconds tak ja sakta hai, aur wo zl-kernel ka nahi, emulator ka number hai.
@@ -138,7 +171,7 @@ TCG run se sirf ye pata chalta hai:
 1. ~~RT cores alag + osnoise/timerlat~~: ho gaya, upar dekho. Cyclictest bhi isolated CPUs pe: `ZL_ISOL=2-3 ./run-qemu.sh`.
 2. ~~SCHED_DEADLINE test~~: ho gaya (QEMU TCG), upar dekho.
 3. Asli number: arm64 KVM host ya Poco F1 pe wahi `ZL_ISOL` aur `ZL_TEST=dl` run.
-4. cpuset partition `root` se har RT CPU ka alag root domain, taaki DL thread ek CPU pe pin ho sake.
+4. ~~cpuset partition `root` se har RT CPU ka alag root domain~~: ho gaya (QEMU TCG), upar dekho. Asli number ke liye KVM/phone pe `ZL_TEST=part`.
 5. Har badlaav ke baad dobara naapo, aur result [`results/`](results/) mein nayi file mein likho.
 
 Wapas: [kernel/](../README.md)

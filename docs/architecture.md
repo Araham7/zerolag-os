@@ -147,8 +147,10 @@ Ek dikkat: SDM845 mein chaaron Gold cores ek hi frequency domain share karte hai
 **Kernel command line (shuruaat):**
 
 ```text
-isolcpus=managed_irq,domain,6-7 nohz_full=6-7 rcu_nocbs=6-7 irqaffinity=0-3
+isolcpus=managed_irq,6-7 nohz_full=6-7 rcu_nocbs=6-7 irqaffinity=0-3
 ```
+
+`isolcpus` mein `domain` nahi: RT CPUs ka scheduler alagaav boot ke baad zl-init cgroup v2 cpuset partition (`root`, har RT CPU ka alag) se karta hai. Boot line ka `domain` aur `root` partition saath nahi chalte (QEMU test, 27 Dec).
 
 **Config mein kya on aur off:**
 
@@ -172,7 +174,7 @@ isolcpus=managed_irq,domain,6-7 nohz_full=6-7 rcu_nocbs=6-7 irqaffinity=0-3
 - `rtla osnoise` se RT cores pe bacha hua noise.
 - Target number abhi guess hai: SDM845 pe max latency 100 µs se neeche aaye to achha start hai. Asli number naap ke hi pata chalega.
 
-**Abhi tak (2026-12-27):** laptop pe QEMU mein ye sab chal gaya: `zl/7.3.y` (7.3.11 + backports) PREEMPT_RT ke saath boot, cyclictest, aur 4 vCPU mein CPU 2-3 alag karke osnoise/timerlat test (`ZL_ISOL=2-3`, `zl.test=noise`). Isolated CPUs pe scheduler tick band hua: 30 s mein IRQ ~29,000 se 2-6, doosre threads 182-951 se 2-4. Initramfs mein `rtla` nahi hai, isliye test seedha `/sys/kernel/tracing` se osnoise/timerlat chalata hai. Phir CPU 2-3 pe SCHED\_DEADLINE test (`zl.test=dl`, apna `zl-dltest`): admission control sahi (2 ms / 10 ms ke 9 task mile, 10th `EBUSY`), DL thread ki affinity poore root domain (2-3) ki honi chahiye (ek CPU pe pin mana), budget se zyada kaam pe `SIGXCPU` aata hai, aur CPU 2-3 pe normal busy loop DL tasks ko nahi rokta. Latency aur deadline miss ke asli number abhi baaki hain (TCG emulator ke number kaam ke nahi). Details: [`architecture/kernel/qemu/`](../architecture/kernel/qemu/README.md), [noise result](../architecture/kernel/qemu/results/2026-12-27-rt-cores-noise.md), [DL result](../architecture/kernel/qemu/results/2026-12-27-sched-deadline.md).
+**Abhi tak (2026-12-27):** laptop pe QEMU mein ye sab chal gaya: `zl/7.3.y` (7.3.11 + backports) PREEMPT_RT ke saath boot, cyclictest, aur 4 vCPU mein CPU 2-3 alag karke osnoise/timerlat test (`ZL_ISOL=2-3`, `zl.test=noise`). Isolated CPUs pe scheduler tick band hua: 30 s mein IRQ ~29,000 se 2-6, doosre threads 182-951 se 2-4. Initramfs mein `rtla` nahi hai, isliye test seedha `/sys/kernel/tracing` se osnoise/timerlat chalata hai. Phir CPU 2-3 pe SCHED\_DEADLINE test (`zl.test=dl`, apna `zl-dltest`): admission control sahi (2 ms / 10 ms ke 9 task mile, 10th `EBUSY`), DL thread ki affinity poore root domain (2-3) ki honi chahiye (ek CPU pe pin mana), budget se zyada kaam pe `SIGXCPU` aata hai, aur CPU 2-3 pe normal busy loop DL tasks ko nahi rokta. Latency aur deadline miss ke asli number abhi baaki hain (TCG emulator ke number kaam ke nahi). Details: [`architecture/kernel/qemu/`](../architecture/kernel/qemu/README.md), [noise result](../architecture/kernel/qemu/results/2026-12-27-rt-cores-noise.md), [DL result](../architecture/kernel/qemu/results/2026-12-27-sched-deadline.md). Phir har RT CPU ka apna cpuset partition (`zl.test=part`): `root` partition se CPU 2 aur CPU 3 ke alag root domain, alag DL hisaab (har CPU pe 2 ms / 10 ms ke 4 task, 5th `EBUSY`, ek CPU bhara ho to doosre pe asar nahi), DL task ek CPU pe pin, `moves` 0. Boot line ke `isolcpus=domain` ke saath partition nahi banta, aur `isolated` partition mein CPUs phir ek hisaab mein; isliye boot line se `domain` hataya aur DL CPUs ke liye `root` partition. [partition result](../architecture/kernel/qemu/results/2026-12-27-cpuset-partition.md).
 
 ## Layer 2: Board package aur drivers
 
@@ -293,7 +295,7 @@ restart = "always"
 
 **Design:**
 
-- **cgroup v2 cpuset partitions:** `zl.rt` cgroup ke `cpuset.cpus` = 6-7 aur `cpuset.cpus.partition` = `isolated`. Isse wo cores baaki system ke load balancing se bahar ho jaate hain, aur ye runtime pe bhi badla ja sakta hai. Ek pech: \`SCHED\_DEADLINE\` threads ki CPU affinity poore root domain jitni honi chahiye. To jo \`zl.rt\` services deadline policy chalayengi, unke liye partition \`root\` rakho (CPU 6-7 ka apna root domain banta hai), aur sirf FIFO pinned threads ke liye \`isolated\`. Dono ka asli behaviour apne kernel pe test karke tay karna. (QEMU test, 27 Dec: boot line ke `isolcpus=domain,2-3` se CPU 2-3 ek root domain ban jaate hain aur DL wahan chalta hai, bas affinity 2-3 dono ki honi chahiye; ek CPU pe pin `EPERM`/`EBUSY`. [result](../architecture/kernel/qemu/results/2026-12-27-sched-deadline.md))
+- **cgroup v2 cpuset partitions:** har RT CPU ka apna `zl.rt<N>` cgroup: `cpuset.cpus` = N (jaise 6 aur 7 alag alag) aur `cpuset.cpus.partition` = `root`. Har partition ka apna root domain banta hai, to `SCHED_DEADLINE` ka hisaab har CPU ka alag, aur DL thread ek CPU pe pin ho sakta hai. zl-init partition likhne ke baad file padh ke check kare ki `root` hi aaya (`root invalid (...)` = boot fail). QEMU test (27 Dec, [result](../architecture/kernel/qemu/results/2026-12-27-cpuset-partition.md)): `root` partition se har CPU pe 0.95 ka alag hisaab mila aur pin chala; `isolated` partition mein CPUs ek saanjhe default root domain mein jaate hain (ek CPU pe DL `EPERM`), isliye DL CPUs ke liye `isolated` nahi; aur boot line mein `isolcpus=domain` ho to `root` partition banta hi nahi, isliye boot line se `domain` hataya.
 - **Budget se scheduler:** `policy = "deadline"` pe zl-init `sched_setattr()` se `SCHED_DEADLINE` lagata hai. Kernel khud check karta hai ki total budget CPU ki capacity se zyada na ho; zyada ho to call fail hoti hai aur zl-init service ko start nahi karta (pehli admission control yahin hai).
 - **Deadline miss pakadna:** `SCHED_FLAG_DL_OVERRUN` lagao, to budget se zyada chalne pe thread ko `SIGXCPU` milta hai. zl-init har service ka miss counter rakhta hai.
 - **Main loop:** ek hi `epoll` loop: `signalfd` (child exit, SIGXCPU reports), `timerfd` (watchdog), aur ek control socket (`/run/zl/init.sock`) jisse `zlctl` command chalti hai.
@@ -595,7 +597,7 @@ hw = ["/hw/gyro", "/hw/accel"]
 
 **Design:**
 
-- **Admission ka hisaab:** CPU ke liye `SCHED_DEADLINE` ka hi test (har root domain mein sum of runtime/period ek limit ke andar). zl-kernel (7.3) pe naapa: `sched_rt_runtime_us = 1000000` (limit 100%), lekin har CPU pe kernel ka `fair_server` (normal tasks ke liye DL server, 50 ms / 1 s) 5% pehle se leta hai, to DL ke liye ~95% bachta hai. QEMU mein CPU 2-3 pe 2 ms / 10 ms ke 9 task mile, 10th `EBUSY` ([result](../architecture/kernel/qemu/results/2026-12-27-sched-deadline.md)). zl-admit ko apne hisaab mein fair\_server ka hissa bhi ghataana hai. zl-admit pehle khud hisaab lagata hai taaki counter-offer de sake, phir kernel se asli thread pe lagata hai.
+- **Admission ka hisaab:** CPU ke liye `SCHED_DEADLINE` ka hi test (har root domain mein sum of runtime/period ek limit ke andar). zl-kernel (7.3) pe naapa: `sched_rt_runtime_us = 1000000` (limit 100%), lekin har CPU pe kernel ka `fair_server` (normal tasks ke liye DL server, 50 ms / 1 s) 5% pehle se leta hai, to DL ke liye ~95% bachta hai. QEMU mein CPU 2-3 pe 2 ms / 10 ms ke 9 task mile, 10th `EBUSY` ([result](../architecture/kernel/qemu/results/2026-12-27-sched-deadline.md)). zl-admit ko apne hisaab mein fair\_server ka hissa bhi ghataana hai. Har RT CPU ka `root` cpuset partition hone pe hisaab per-CPU hai: QEMU mein har CPU pe 4 task (0.2 ke) mile, 5th `EBUSY`, aur CPU 2 bhara hone pe bhi CPU 3 pe 4 ([partition result](../architecture/kernel/qemu/results/2026-12-27-cpuset-partition.md)). To zl-admit pehle task ke liye RT CPU chunta hai (jahan budget bacha ho), phir usi CPU ke 0.95 mein check karta hai. zl-admit pehle khud hisaab lagata hai taaki counter-offer de sake, phir kernel se asli thread pe lagata hai.
 - **Hardware ka hisaab:** har node ki max rate aur bandwidth `hwmap.toml` se. Do apps ek hi gyro ko 1 kHz aur 100 Hz pe maangen to hardware 1 kHz pe chalega aur doosri ko decimate karke milega.
 - **Thermal:** RT cores garam hone pe throttle hue to guarantee toot jayegi. Isliye zl-admit thermal zones (`/sys/class/thermal`) padhta hai aur ek “sustainable” budget rakhta hai, burst budget nahi.
 - **App isolation:** har app apne cgroup mein (CPU aur memory limit), apne mount namespace mein (sirf apna folder dikhe), aur sirf zl sockets tak pahunch.
@@ -843,7 +845,7 @@ flowchart TB
 
 1. **Phase 0 (laptop):** `libzlring` aur uske tests; `zl-init` ko `qemu-system-aarch64 -M virt` pe ek RT kernel ke saath boot karo; `zl-hwd` ka `sim` backend aur `zlhw` CLI. Isme phone ki zaroorat bilkul nahi.
 2. **Phase 1 (phone bring-up):** phone lo aur bootloader unlock karo. postmarketOS ka kernel config aur DTS ek reference ki tarah padho (copy nahi, samajhne ke liye). `fastboot boot` se mainline kernel + initramfs, USB `ttyGS0` console.
-3. **Phase 2 (RT kernel):** `zl/7.3.y` branch, config fragments, command line, `zl-rtpm`. cyclictest aur rtla se numbers. (QEMU mein pehle se ho gaya: branch, `zl-base.config`, RT cores ki command line, osnoise/timerlat test, SCHED\_DEADLINE test. Phone pe numbers aur `zl-rtpm` baaki.)
+3. **Phase 2 (RT kernel):** `zl/7.3.y` branch, config fragments, command line, `zl-rtpm`. cyclictest aur rtla se numbers. (QEMU mein pehle se ho gaya: branch, `zl-base.config`, RT cores ki command line, osnoise/timerlat test, SCHED\_DEADLINE test, har RT CPU ka `root` cpuset partition (alag DL hisaab). Phone pe numbers aur `zl-rtpm` baaki.)
 4. **Phase 3 (rootfs + init):** Buildroot external tree, rootfs userdata pe, zl-init PID 1. U-Boot wala Option B yahin lagao.
 5. **Phase 4 (drivers + /hw):** order: GPIO, touch, panel (`modetest`), sensors, audio. Har driver ke baad `hwmap.toml` mein entry aur `zlhw stream` test.
 6. **Phase 5 (display):** compositor ka chhota version, touch dot demo, frame timestamps, photodiode + ESP32 rig.
@@ -871,7 +873,7 @@ Sabse bada risk tumhare code mein nahi, phone ke band hisson mein hai: bootloade
 | Kaam ka size | ye saalon ka project hai, akele | phase gates; har phase ka ek dikhne wala demo; sim board pe zyada kaam |
 | Mainline support badalta rehta hai | koi feature ek kernel version mein toot sakta hai | LTS base, apni patch series chhoti aur saaf |
 
-**Jo abhi guess hai (phone pe naap ke tay karna):** SDM845 pe max RT latency ka number, Gold cores ka frequency domain, cpuset partition `root` vs `isolated` ka DL ke saath behaviour, Poco F1 pe sensors aur GPS ki asli halat, audio round-trip number, aur USB SOF wala time-sync idea.
+**Jo abhi guess hai (phone pe naap ke tay karna):** SDM845 pe max RT latency ka number, Gold cores ka frequency domain, cpuset `root` partition mein ek CPU ka shor doosre RT CPU ke DL task pe asar daalta hai ya nahi (QEMU mein kernel hisaab alag mila, timing TCG nahi bata sakta), Poco F1 pe sensors aur GPS ki asli halat, audio round-trip number, aur USB SOF wala time-sync idea.
 
 ## Sources
 
