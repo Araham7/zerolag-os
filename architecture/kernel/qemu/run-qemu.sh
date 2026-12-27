@@ -8,6 +8,7 @@ WORK="${WORK:-$HOME/zl-work}"
 IMAGE="${IMAGE:-$WORK/build-arm64/arch/arm64/boot/Image}"
 INITRD="${INITRD:-$WORK/initramfs.cpio.gz}"
 SMP="${SMP:-4}"; MEM="${MEM:-1024}"
+ZL_NET="${ZL_NET:-0}"                   # 1 = virtio-net NIC, QEMU ka user network (DHCP 10.0.2.2, DNS 10.0.2.3)
 ZL_TEST="${ZL_TEST:-baseline}"; ZL_DUR="${ZL_DUR:-30}"
 ZL_CPUS="${ZL_CPUS:-}"            # jaise: ZL_CPUS=2,3 (khaali = sab online CPUs)
 EXTRA="${EXTRA:-}"                # jaise: EXTRA="isolcpus=2,3 nohz_full=2,3 rcu_nocbs=2,3"
@@ -50,4 +51,5 @@ fi
 APPEND="console=ttyAMA0 zl.test=$ZL_TEST zl.dur=$ZL_DUR${ZL_CPUS:+ zl.cpus=$ZL_CPUS}${ZL_PART:+ zl.part=$ZL_PART} $EXTRA"
 qemu-system-aarch64 -M virt "${ACCEL[@]}" -smp "$SMP" -m "$MEM" \
   -kernel "$IMAGE" -initrd "$INITRD" -append "$APPEND" \
+  $( [ "$ZL_NET" = 1 ] && echo "-nic user,model=virtio-net-pci" || echo "-nic none" ) \
   -nographic -no-reboot 2>&1 | tee "$WORK/qemu-boot.log"

@@ -30,6 +30,8 @@
 #                                  zl.ringn=N: correctness samples (default 200000)
 #   zl.test=admit               -> zl-admitd: root partitions (zl-rtsetup) + contracts kernel pe (cgroup + SCHED_DEADLINE),
 #                                  ZL_ISOL=2-3 ZL_ISOL_DOMAIN=0 ke saath
+#   zl.test=net                 -> zl-netd: zl-net-test (veth + test ka DHCP server), phir asli virtio NIC pe
+#                                  QEMU ka DHCP. Test kernel (VETH) aur ZL_NET=1 chahiye.
 #   zl.test=gpio                -> zl-hwd ka gpiod backend, nakli GPIO chip (gpio-sim) pe: zl-gpio-test.
 #                                  Test kernel chahiye: IMAGE=$WORK/build-arm64-test/... (config/zl-test.config)
 #   zl.hkfix=1                  -> partition ke baad unbound kernel threads aur workqueue ko
@@ -428,6 +430,26 @@ if [ "$TEST" = admit ]; then
   kill $T4; wait $T4 2>/dev/null; sleep 0.5
   echo "-- zl-audiod band: zl.rt threads: $(for c in $(cpulist "$CPUS"); do echo -n "zl.rt$c=[$(tr '\n' ' ' < $CG/zl.rt$c/cgroup.threads)] "; done)"
   kill $T5 $T3 $T2 $T1 2>/dev/null; wait $T5 $T3 $T2 $T1 2>/dev/null
+  echo; echo "kernel WARN/BUG: $(dmesg | grep -cE 'WARNING:|BUG:|lockup')"
+  dmesg | grep -E 'WARNING:|BUG:' | head -5
+  echo; echo "===== done ====="
+  sync
+  poweroff -f
+fi
+
+if [ "$TEST" = net ]; then
+  echo "===== [1/2] zl-net-test: veth jodi, alag namespace, test ka DHCP server ====="
+  zl-net-test require; echo "(exit $?)"
+  echo; echo "===== [2/2] asli NIC (virtio-net) pe zl-netd, QEMU ka DHCP server ====="
+  mkdir -p /run/zl
+  zl-netd 2>&1 &
+  NP=$!
+  for i in $(seq 1 100); do grep -q "state bound" /run/zl/net 2>/dev/null && break; sleep 0.1; done
+  zl-net
+  echo "-- kernel: $(cat /proc/net/route | awk '$2=="00000000"{print "default route dev "$1" gw "$3}')"
+  echo "-- resolv: $(grep nameserver /run/zl/resolv.conf | tr '\n' ' ')"
+  kill $NP; wait $NP
+  echo "-- band ke baad zl-netd ka address: $(grep -c . /proc/net/route) route lines (header 1)"
   echo; echo "kernel WARN/BUG: $(dmesg | grep -cE 'WARNING:|BUG:|lockup')"
   dmesg | grep -E 'WARNING:|BUG:' | head -5
   echo; echo "===== done ====="
