@@ -1,6 +1,6 @@
 # init/zl-init/: zl-init, ZeroLag OS ka PID 1
 
-Kernel ke baad sabse pehle chalne wala program, C mein ([`zl-init.c`](zl-init.c), ek file, sirf libc, ~520 line). Mounts, RT setup, manifest se services, main program, zombie safai. `zl-ctl` socket aur watchdog baad mein.
+Kernel ke baad sabse pehle chalne wala program, C mein ([`zl-init.c`](zl-init.c), ek file, sirf libc, ~730 line). Mounts, RT setup, manifest se services, main program, zombie safai, aur `/run/zl/init.sock` control socket ([`zl-ctl`](../zl-ctl/README.md)). Watchdog baad mein.
 
 ```mermaid
 flowchart TB
@@ -54,6 +54,6 @@ Services test: [`result`](../../kernel/qemu/results/2026-12-27-zl-init-services.
 - ~~service manifests, `after` order, DL budget, `SIGXCPU` ginti~~: ho gaya
 - ~~service "taiyaar" bataye tab DL lagana, `[memory]` lock aur max_mb~~: ho gaya ([result](../../kernel/qemu/results/2026-12-27-zl-init-ready.md))
 - watchdog
-- `zl-ctl` control socket
+- ~~`zl-ctl` control socket (status/start/stop/restart)~~: ho gaya ([result](../../kernel/qemu/results/2026-12-27-zl-ctl.md))
 
 Wapas: [init/](../README.md)

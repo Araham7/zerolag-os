@@ -73,7 +73,8 @@ Har phase ke aakhir mein ek gate hai, jo pass hue bina aage nahi badhna. Phase 0
 | `zl-init`: PID 1 ka pehla version (C) | ho gaya (QEMU TCG): mounts, boot pe zl-rtsetup, main program, orphans saaf (0 zombie), respawn, power off; galat boot line pe bhi boot chalta hai | [code](architecture/init/zl-init/README.md), [result](architecture/kernel/qemu/results/2026-12-27-zl-init.md) |
 | `zl-init` services: manifest files se services | ho gaya (QEMU TCG): `after` order, CPU/cgroup, DL/FIFO budget, kernel mana kare to `refused`, overrun ginti, crash pe restart, cycle pe `blocked` | [result](architecture/kernel/qemu/results/2026-12-27-zl-init-services.md) |
 | `zl-init`: service "ready" ke baad budget + memory lock | ho gaya (QEMU TCG): 300 ms taiyaari wali service strict mode mein bachi (purane tareeke se turant marti), memory lock check, ready timeout | [result](architecture/kernel/qemu/results/2026-12-27-zl-init-ready.md) |
-| zl-ring, zl-ctl (control socket), zl-hwd sim | design ho gaya, code baaki | [`docs/architecture.md`](docs/architecture.md) |
+| `zl-ctl`: zl-init ka control socket | ho gaya (QEMU TCG): `status`, `start`, `stop`, `restart`; stop ke baad restart nahi, bhare CPU pe `ERR`, socket sirf root | [result](architecture/kernel/qemu/results/2026-12-27-zl-ctl.md) |
+| zl-ring, `zl-ctl latency`, zl-hwd sim | design ho gaya, code baaki | [`docs/architecture.md`](docs/architecture.md) |
 
 QEMU TCG ke latency number emulator ke hain, kernel ke nahi: TCG se sirf ye pakka hota hai ki config aur boot line sahi kaam karti hai.
 

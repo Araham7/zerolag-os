@@ -12,7 +12,8 @@
 //      mein chalao; har service ko uska CPU / cgroup aur scheduler budget (SCHED_DEADLINE,
 //      FIFO ya normal) do. Kernel admission mana kare (EBUSY) to service "refused", chalti nahi.
 //      Budget se zyada maanga (SIGXCPU) = deadline overrun ginti. restart = always / on-failure /
-//      never, max_restarts tak. Halat /run/zl/services mein (zl-ctl status ka pehla roop).
+//      never, max_restarts tak. Halat /run/zl/services mein.
+//   8. control socket /run/zl/init.sock (sirf root, 0600): zl-ctl status | start | stop | restart NAME
 //
 // Har kadam ka log "[  t.ttt] zl-init: ..." (boot se seconds) console pe aur /run/zl/boot.log mein.
 // PID 1 kabhi exit nahi karta: exit = kernel panic. Isliye har galti sirf log hoti hai.
@@ -32,6 +33,8 @@
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/syscall.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
@@ -191,8 +194,8 @@ static void shutdown_now(int how, const char *why)
 //            max_restarts = 3
 #define MAXSVC 32
 #define MAXARG 16
-enum { S_WAIT, S_RUN, S_DONE, S_FAILED, S_REFUSED, S_BLOCKED, S_START };
-static const char *sname[] = { "waiting", "running", "done", "failed", "refused", "blocked", "starting" };
+enum { S_WAIT, S_RUN, S_DONE, S_FAILED, S_REFUSED, S_BLOCKED, S_START, S_STOPPED };
+static const char *sname[] = { "waiting", "running", "done", "failed", "refused", "blocked", "starting", "stopped" };
 struct svc {
 	char name[48], exec[256], class_[16], policy[16], restart[16], file[64], overrun[16];
 	char after[8][48]; int nafter;
@@ -200,6 +203,7 @@ struct svc {
 	uint64_t run_us, dl_us, per_us;
 	int state, restarts, overruns, last_exit, err;
 	int after_ready, ready_ms, mlock, max_mb, readyfd, vmlck_kb;
+	int stopping, start_after_stop;     // zl-ctl stop / restart
 	pid_t pid;
 	double started, ready_deadline;
 };
@@ -289,10 +293,8 @@ static int load_manifest(const char *dir, const char *fname, struct svc *sv)
 	return 0;
 }
 
-static void write_status(void)
+static void print_status(FILE *f)
 {
-	FILE *f = fopen("/run/zl/services.tmp", "we");
-	if (!f) return;
 	fprintf(f, "%-18s %-8s %6s %4s %-9s %-16s %8s %8s %5s %8s\n", "SERVICE", "STATE", "PID", "CPU", "POLICY", "BUDGET(us)", "RESTARTS", "OVERRUNS", "EXIT", "MLOCK_KB");
 	for (int i = 0; i < nsvc; i++) {
 		struct svc *v = &svcs[i];
@@ -305,6 +307,13 @@ static void write_status(void)
 		        (v->state == S_RUN || v->state == S_START) ? v->pid : 0, cpu, v->policy, b, v->restarts,
 		        v->overruns, v->last_exit, v->vmlck_kb);
 	}
+}
+
+static void write_status(void)
+{
+	FILE *f = fopen("/run/zl/services.tmp", "we");
+	if (!f) return;
+	print_status(f);
 	fclose(f);
 	rename("/run/zl/services.tmp", "/run/zl/services");
 }
@@ -482,6 +491,14 @@ static int svc_exited(pid_t p, int st)
 		struct svc *v = &svcs[i];
 		if ((v->state != S_RUN && v->state != S_START) || v->pid != p) continue;
 		if (v->readyfd >= 0) { close(v->readyfd); v->readyfd = -1; }
+		if (v->stopping) {                  // zl-ctl stop / restart: restart niyam nahi lagta
+			v->stopping = 0; v->state = S_STOPPED;
+			v->last_exit = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+			LOG("%s: zl-ctl se band (exit %d)", v->name, v->last_exit);
+			if (v->start_after_stop) { v->start_after_stop = 0; svc_start(v); }
+			write_status();
+			return 1;
+		}
 		int fail = 1;
 		if (WIFEXITED(st)) { v->last_exit = WEXITSTATUS(st); fail = v->last_exit != 0;
 			LOG("%s: khatam, exit %d", v->name, v->last_exit); }
@@ -572,6 +589,71 @@ static void svc_check_timeouts(void)
 	}
 }
 
+// ---- control socket: /run/zl/init.sock, ek line command, jawab, band ----
+#define CTL_SOCK "/run/zl/init.sock"
+static int ctl_open(void)
+{
+	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+	if (fd < 0) { LOG("zl-ctl socket: %s", strerror(errno)); return -1; }
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	snprintf(a.sun_path, sizeof(a.sun_path), "%s", CTL_SOCK);
+	unlink(CTL_SOCK);
+	mode_t old = umask(077);            // socket file 0600: sirf root
+	int e = bind(fd, (struct sockaddr *)&a, sizeof(a)) || listen(fd, 8);
+	umask(old);
+	if (e) { LOG("zl-ctl socket %s: %s", CTL_SOCK, strerror(errno)); close(fd); return -1; }
+	LOG("zl-ctl socket: %s (sirf root)", CTL_SOCK);
+	return fd;
+}
+
+static void ctl_handle(int lfd)
+{
+	int c = accept4(lfd, NULL, NULL, SOCK_CLOEXEC);
+	if (c < 0) return;
+	struct ucred cr; socklen_t cl = sizeof(cr);
+	FILE *out = fdopen(fcntl(c, F_DUPFD_CLOEXEC, 0), "w");   // CLOEXEC: services ko ye fd na mile
+	if (!out) { close(c); return; }
+	if (getsockopt(c, SOL_SOCKET, SO_PEERCRED, &cr, &cl) || cr.uid != 0) {
+		fprintf(out, "ERR sirf root\n"); goto done;
+	}
+	struct pollfd pf = { c, POLLIN, 0 };
+	char line[128] = "";
+	ssize_t n = 0;
+	if (poll(&pf, 1, 500) == 1) n = read(c, line, sizeof(line) - 1);   // PID 1 kabhi atke nahi
+	if (n <= 0) { fprintf(out, "ERR command nahi aaya\n"); goto done; }
+	line[n] = 0; line[strcspn(line, "\r\n")] = 0;
+	char cmd[16] = "", name[64] = "";
+	sscanf(line, "%15s %63s", cmd, name);
+	if (!strcmp(cmd, "status")) { print_status(out); goto done; }
+	struct svc *v = name[0] ? find_svc(name) : NULL;
+	if (strcmp(cmd, "start") && strcmp(cmd, "stop") && strcmp(cmd, "restart")) {
+		fprintf(out, "ERR command: status | start NAME | stop NAME | restart NAME\n"); goto done;
+	}
+	if (!v) { fprintf(out, "ERR service \"%s\" nahi mili\n", name); goto done; }
+	int live = v->state == S_RUN || v->state == S_START;
+	LOG("zl-ctl: %s %s", cmd, v->name);
+	if (!strcmp(cmd, "start")) {
+		if (live) { fprintf(out, "OK %s pehle se chal rahi (pid %d)\n", v->name, v->pid); goto done; }
+		if (v->state == S_BLOCKED) { fprintf(out, "ERR %s blocked hai ('after' theek karo)\n", v->name); goto done; }
+		v->restarts = 0; v->overruns = 0;
+		svc_start(v); write_status();
+		fprintf(out, v->state == S_RUN || v->state == S_START ? "OK %s chali (pid %d)\n" : "ERR %s nahi chali (pid %d), log dekho\n", v->name, v->pid);
+	} else {                                // stop / restart
+		if (!live) {
+			if (!strcmp(cmd, "restart")) { v->restarts = 0; svc_start(v); write_status();
+				fprintf(out, "OK %s chali (pid %d)\n", v->name, v->pid); }
+			else fprintf(out, "OK %s pehle se band (%s)\n", v->name, sname[v->state]);
+			goto done;
+		}
+		v->stopping = 1; v->start_after_stop = !strcmp(cmd, "restart");
+		kill(v->pid, SIGTERM);
+		fprintf(out, "OK %s ko SIGTERM bheja (pid %d)%s\n", v->name, v->pid, v->start_after_stop ? ", phir dobara chalegi" : "");
+	}
+done:
+	fclose(out);
+	close(c);
+}
+
 int main(void)
 {
 	if (getpid() != 1) { fprintf(stderr, "zl-init: sirf PID 1 ke roop mein chalta hai\n"); return 1; }
@@ -591,6 +673,7 @@ int main(void)
 	read_cmdline();
 	rt_setup();
 	svc_load_and_start();
+	int cfd = ctl_open();
 
 	int runs = 0;
 	pid_t main_pid = -1;
@@ -603,14 +686,16 @@ int main(void)
 	for (;;) {
 		struct signalfd_siginfo si;
 		// signalfd + ready pipes ek saath (poll); ready ka timeout bhi yahin
-		struct pollfd pf[MAXSVC + 1];
+		struct pollfd pf[MAXSVC + 2];
 		int idx[MAXSVC], tmo;
-		int np = svc_poll_setup(pf + 1, MAXSVC, idx, &tmo);
+		int np = svc_poll_setup(pf + 2, MAXSVC, idx, &tmo);
 		if (sfd >= 0) {
 			pf[0].fd = sfd; pf[0].events = POLLIN; pf[0].revents = 0;
-			int r = poll(pf, np + 1, tmo);
+			pf[1].fd = cfd; pf[1].events = POLLIN; pf[1].revents = 0;   // cfd -1 = poll chhod deta hai
+			int r = poll(pf, np + 2, tmo);
 			if (r < 0 && errno != EINTR) LOG("poll: %s", strerror(errno));
-			for (int i = 0; i < np; i++) if (pf[i + 1].revents) svc_ready(&svcs[idx[i]]);
+			if (pf[1].revents & POLLIN) ctl_handle(cfd);
+			for (int i = 0; i < np; i++) if (pf[i + 2].revents) svc_ready(&svcs[idx[i]]);
 			svc_check_timeouts();
 			if (r <= 0 || !(pf[0].revents & POLLIN)) continue;
 		}

@@ -318,7 +318,7 @@ max_restarts = 3
 3. ~~cgroup aur `cpuset`~~: ho gaya ([`zl-rtsetup`](../architecture/init/rtsetup/README.md)), RT service apne CPU ke `zl.rtN` mein.
 4. ~~`sched_setattr` wrapper~~: ho gaya (`syscall(SYS_sched_setattr, ...)`), DL aur FIFO.
 5. ~~Dependency order~~: ho gaya; cycle ya missing `after` = service `blocked`, boot nahi rukta.
-6. `zl-ctl status` command: abhi halat `/run/zl/services` file mein (wahi table), control socket aur `zl-ctl` baaki.
+6. `zl-ctl status` command: ho gaya. zl-init `/run/zl/init.sock` (sirf root) pe `status`, `start`, `stop`, `restart` leta hai ([result](../architecture/kernel/qemu/results/2026-12-27-zl-ctl.md)). `zl-ctl latency` baaki.
 
 **Test:**
 

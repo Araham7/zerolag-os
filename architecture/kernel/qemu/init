@@ -210,6 +210,19 @@ if [ "$TEST" = svc ]; then
   sleep 5
   st
   echo "-- zl-init boot log (services):"; grep -E 'test-|services' /run/zl/boot.log
+  echo; echo "===== [5/5] zl-ctl (control socket) ====="
+  echo "\$ zl-ctl status"; zl-ctl status | head -4; echo "(exit $?)"
+  echo "\$ zl-ctl stop test-uid"; zl-ctl stop test-uid; sleep 1
+  echo "  test-uid ab: $(awk '$1 == "test-uid" {print $2, "pid", $3, "restarts", $7}' /run/zl/services) (restart nahi hona chahiye)"
+  echo "\$ zl-ctl start test-uid"; zl-ctl start test-uid; sleep 1
+  echo "  test-uid ab: $(awk '$1 == "test-uid" {print $2, "pid", $3}' /run/zl/services)"
+  old=$(pid_of test-audiod); r0=$(awk '$1 == "test-audiod" {print $7}' /run/zl/services)
+  echo "\$ zl-ctl restart test-audiod"; zl-ctl restart test-audiod; sleep 1
+  echo "  test-audiod: pid $old -> $(pid_of test-audiod), restarts $r0 -> $(awk '$1 == "test-audiod" {print $7}' /run/zl/services), policy $(awk '/^policy/{print $3}' /proc/$(pid_of test-audiod)/sched)"
+  echo "\$ zl-ctl start test-big2d   (CPU 3 bhara, refused hi rehna chahiye)"; zl-ctl start test-big2d; echo "(exit $?)"
+  echo "\$ zl-ctl stop nahi-hai"; zl-ctl stop nahi-hai; echo "(exit $?)"
+  echo "\$ zl-ctl galat"; zl-ctl galat; echo "(exit $?)"
+  echo "socket: $(ls -l /run/zl/init.sock | cut -c1-10)"
   echo "kernel WARN/BUG: $(dmesg | grep -cE 'WARNING:|BUG:|lockup')"
   echo; echo "===== done (exit 0: zl-init services band karke power off karega) ====="
   exit 0

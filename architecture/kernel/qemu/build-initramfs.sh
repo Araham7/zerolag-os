@@ -62,7 +62,8 @@ install -m 755 "$HERE/init" "$ROOT/init"
 mkdir -p "$ROOT/sbin" "$ROOT/etc/zl/test-services"
 cp "$HERE"/test-services/*.toml "$ROOT/etc/zl/test-services/"   # zl.test=svc ke dummy services
 "${CC_PREFIX}gcc" -O2 -Wall -static "$HERE/../../init/zl-init/zl-init.c" -o "$ROOT/sbin/zl-init"
-"${CC_PREFIX}strip" "$ROOT/sbin/zl-init"
+"${CC_PREFIX}gcc" -O2 -Wall -static "$HERE/../../init/zl-ctl/zl-ctl.c" -o "$ROOT/usr/bin/zl-ctl"
+"${CC_PREFIX}strip" "$ROOT/sbin/zl-init" "$ROOT/usr/bin/zl-ctl"
 
 ( cd "$ROOT" && find . -print0 | cpio --null -o -H newc --owner root:root 2>/dev/null ) | gzip -9 > "$WORK/initramfs.cpio.gz"
 ls -lh "$WORK/initramfs.cpio.gz"
