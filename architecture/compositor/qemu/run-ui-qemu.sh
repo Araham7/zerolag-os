@@ -4,11 +4,13 @@
 # ZL_INPUT=touch (default) | tablet | mouse | none: QEMU mein kaunsa input device lagana.
 # ZL_MARGIN_US=5000: frame scheduler vblank se kitna pehle jaage (0 = band). ZL_RT_PRIO=80 ZL_CPU=1: SCHED_FIFO + CPU pin.
 # ZL_APP=demo | ui | lvgl | qt: compositor --server ke saath; demo = zl-display-demo (drawing), ui = zl-ui-demo (Settings),
-#   lvgl = zl-lvgl (LVGL Settings), qt = zl-qt-demo (Qt 6 Settings, disk ../qt/build-qt-rootfs.sh se).
+#   lvgl = zl-lvgl (LVGL Settings), qt = zl-qt-demo (Qt 6 Settings, disk ../qt/build-qt-rootfs.sh se),
+#   flutter = zl-flutter + Flutter Settings app (disk ../flutter/build-flutter-app.sh se).
 # ZL_SPLASH=1 (ZL_APP ho to default): boot logo, aur kernel ka text console screen pe nahi (fbcon=map:9), taaki
 #   boot pe kaali screen se seedha logo aaye. 0 = purana tareeka.
 # ZL_BOOTSHOTS=DIR: QEMU shuru hote hi har 0.2 s screen ki tasveer DIR mein (flicker check ke liye).
 # ZL_INPUT_TEST=1: send-input.py se nakli touch/mouse bhejo aur latency naapo.
+# ZL_UI_ROUNDS=N: app (ZL_APP=ui/lvgl/qt/flutter) pe nakli ungli ka poora script N baar (default 1).
 # Laptop pe khud dekhna ho:  ZL_VIEW=1 ./run-ui-qemu.sh  (QEMU ki window khulegi, mouse se chalao)
 set -euo pipefail
 WORK="${WORK:-$HOME/zl-work}"
@@ -36,6 +38,7 @@ if [ "$ZL_INPUT_TEST" = 1 ]; then
   [ "$ZL_APP" = ui ] && { KIND=ui; WAIT_TEXT="zl-ui: pehla frame"; }
   [ "$ZL_APP" = lvgl ] && { KIND=ui; WAIT_TEXT="zl-lvgl: pehla frame"; }
   [ "$ZL_APP" = qt ] && { KIND=ui; WAIT_TEXT="zl-qt: widgets taiyaar"; }
+  [ "$ZL_APP" = flutter ] && { KIND=ui; WAIT_TEXT="zl-flutter: widgets taiyaar"; }
   python3 "$HERE/send-input.py" "$QMP" "$WORK/qemu-ui.log" "$KIND" "$WAIT_TEXT" &
 fi
 
@@ -48,7 +51,7 @@ SPLASH_ARGS=""
 [ "$ZL_SPLASH" = 1 ] && SPLASH_ARGS="fbcon=map:9 vt.global_cursor_default=0 logo.nologo zl.splash=1"
 
 DISK=()
-if [ "$ZL_APP" = qt ]; then   # Qt ka rootfs (../qt/build-qt-rootfs.sh)
+if [ "$ZL_APP" = qt ] || [ "$ZL_APP" = flutter ]; then   # arm64 rootfs (../qt/build-qt-rootfs.sh, ../flutter/build-flutter-app.sh)
   DISK=(-drive "file=$WORK/qt-rootfs.ext4,if=virtio,format=raw,readonly=on")
 fi
 

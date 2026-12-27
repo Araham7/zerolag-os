@@ -1,0 +1,6 @@
+zl-flutter
+zl_flutter_demo/build/
+zl_flutter_demo/.dart_tool/
+zl_flutter_demo/fonts/
+zl_flutter_demo/.flutter-plugins*
+zl_flutter_demo/pubspec.lock

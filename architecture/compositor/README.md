@@ -44,7 +44,7 @@ flowchart TB
 | LVGL 9.6.1 zl-display ke app ki tarah (`zl-lvgl`) | ho gaya (QEMU TCG): slider, switch, button touch se; touch->app->flip p50 15.0 ms | [`lvgl/`](lvgl/README.md), [result](qemu/results/2026-12-27-lvgl.md) |
 | Boot splash: `--splash` logo pehle frame se, kernel console screen se hata | ho gaya (QEMU TCG): black -> logo -> app, koi flicker nahi | [result](qemu/results/2026-12-27-boot-splash.md), [logo](../../docs/logo.md) |
 | Qt 6 seedha zl-display pe (`qzldisplay` QPA plugin) | ho gaya (QEMU TCG): Qt Widgets Settings touch se, p50 25.6 ms | [`qt/`](qt/README.md), [result](qemu/results/2026-12-27-qt.md) |
-| Flutter seedha zl-display pe (apna embedder) | baaki (agla kadam) | | |
+| Flutter seedha zl-display pe (`zl-flutter` embedder) | ho gaya (QEMU TCG): Flutter Settings touch se sahi chali; debug (JIT) engine emulator mein dheema (~4.5 s), release engine baaki | [`flutter/`](flutter/README.md), [result](qemu/results/2026-12-27-flutter.md) |
 
 ## Folders
 
@@ -56,6 +56,7 @@ flowchart TB
 - [`ui/`](ui/README.md): zl-ui toolkit (`libzl-ui`) aur `zl-ui-demo` app.
 - [`lvgl/`](lvgl/README.md): LVGL ko zl-display pe chalane wala `zl-lvgl` app.
 - [`qt/`](qt/README.md): Qt 6 ka `qzldisplay` QPA plugin aur `zl-qt-demo`.
+- [`flutter/`](flutter/README.md): Flutter ka apna embedder `zl-flutter` aur demo app.
 - [`render/`](render/)
 
 Pura design: [`docs/architecture.md`](../../docs/architecture.md), section "Layer 6: zl-compositor (display + input)".

@@ -1,0 +1,18 @@
+name: zl_flutter_demo
+description: ZeroLag OS ka pehla Flutter app (Settings screen), zl-flutter embedder pe.
+publish_to: none
+version: 0.1.0
+environment:
+  sdk: ">=3.0.0 <4.0.0"
+dependencies:
+  flutter:
+    sdk: flutter
+flutter:
+  uses-material-design: true
+  # DejaVu Sans build ke waqt arm64 rootfs se copy hota hai (build-flutter-app.sh), repo mein nahi.
+  fonts:
+    - family: DejaVuSans
+      fonts:
+        - asset: fonts/DejaVuSans.ttf
+        - asset: fonts/DejaVuSans-Bold.ttf
+          weight: 700

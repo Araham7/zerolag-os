@@ -7,7 +7,7 @@ ui = zl-ui-demo ke liye: log se widgets ki jagah ("zl-ui: widget ...") padh ke s
 LOG_FILE mein WAIT_TEXT (default "zl-input:") dikhne tak rukta hai, phir ~3 second tak ek gol raasta
 (100 baar/second) chalata hai: tablet = button daba ke ghumana, touch = ek ungli.
 """
-import json, math, socket, sys, time
+import json, math, os, socket, sys, time
 
 sock_path, log_path, kind = sys.argv[1], sys.argv[2], sys.argv[3]
 wait_text = sys.argv[4] if len(sys.argv) > 4 else "zl-input:"
@@ -68,15 +68,19 @@ if kind == "ui":
         time.sleep(hold)
         cmd("input-send-event", {"events": mtt("end", 0, 0, -1)})
         time.sleep(0.15)
-    x, y, w, h = wid["Brightness"]
-    ty = y + 40
-    touch([(int(x + 14 + (w - 28) * (0.1 + 0.7 * i / 30)), ty) for i in range(31)])
-    x, y, w, h = wid["Wi-Fi"]
-    touch([(x + w - 30, y + h // 2)])
-    x, y, w, h = wid["Tap me"]
-    for _ in range(3):
-        touch([(x + w // 2, y + h // 2)])
-    print("send-input: ui script bheja (slider 10->80%, Wi-Fi tap, 3 button tap)")
+    rounds = int(os.environ.get("ZL_UI_ROUNDS", "1"))   # >1: pehla round JIT/cache garam karta hai
+    for r in range(rounds):
+        x, y, w, h = wid["Brightness"]
+        ty = y + 40
+        touch([(int(x + 14 + (w - 28) * (0.1 + 0.7 * i / 30)), ty) for i in range(31)])
+        if r == 0:   # Wi-Fi sirf ek baar, taaki aakhir mein "on" rahe
+            x, y, w, h = wid["Wi-Fi"]
+            touch([(x + w - 30, y + h // 2)])
+        x, y, w, h = wid["Tap me"]
+        for _ in range(3):
+            touch([(x + w // 2, y + h // 2)])
+        time.sleep(1.0)
+    print(f"send-input: ui script bheja x{rounds} (slider 10->80%, Wi-Fi tap, 3 button tap)")
     sys.exit(0)
 
 N = 300
