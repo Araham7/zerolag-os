@@ -295,7 +295,7 @@ lock = true             # service ready se pehle mlockall (zl_service.h), zl-ini
 max_mb = 32             # RLIMIT_AS
 
 [health]
-watchdog_ms = 100       # abhi nahi padhta (baad mein)
+watchdog_ms = 100       # har 100 ms zl_service_alive() nahi = service band + restart niyam
 restart = "always"      # always | on-failure | never
 max_restarts = 3
 ```
@@ -307,7 +307,7 @@ max_restarts = 3
 - **cgroup v2 cpuset partitions:** har RT CPU ka apna `zl.rt<N>` cgroup: `cpuset.cpus` = N (jaise 6 aur 7 alag alag) aur `cpuset.cpus.partition` = `root`. Har partition ka apna root domain banta hai, to `SCHED_DEADLINE` ka hisaab har CPU ka alag, aur DL thread ek CPU pe pin ho sakta hai. zl-init partition likhne ke baad file padh ke check kare ki `root` hi aaya (`root invalid (...)` = boot fail). QEMU test (27 Dec, [result](../architecture/kernel/qemu/results/2026-12-27-cpuset-partition.md)): `root` partition se har CPU pe 0.95 ka alag hisaab mila aur pin chala; `isolated` partition mein CPUs ek saanjhe default root domain mein jaate hain (ek CPU pe DL `EPERM`), isliye DL CPUs ke liye `isolated` nahi; aur boot line mein `isolcpus=domain` ho to `root` partition banta hi nahi, isliye boot line se `domain` hataya. Partition ke baad zl-init workqueue cpumask, unbound kernel threads aur IRQs housekeeping pe bhejta hai, aur check karta hai ki RT CPUs pe koi unbound kernel thread nahi bacha ([noise result](../architecture/kernel/qemu/results/2026-12-27-partition-noise.md)). RT CPUs ka bantwara: audio/touch ke IRQ threads (FIFO) ek RT CPU pe, bhaari DL kaam doosre pe, kyunki DL class FIFO se upar hai aur usi CPU pe IRQ thread ko rok deti hai ([IRQ + DL result](../architecture/kernel/qemu/results/2026-12-27-irq-thread-dl.md)).
 - **Budget se scheduler:** `policy = "deadline"` pe zl-init `sched_setattr()` se `SCHED_DEADLINE` lagata hai. Kernel khud check karta hai ki total budget CPU ki capacity se zyada na ho; zyada ho to call fail hoti hai aur zl-init service ko start nahi karta (pehli admission control yahin hai).
 - **Deadline miss pakadna:** `SCHED_FLAG_DL_OVERRUN` lagao, to budget se zyada chalne pe thread ko `SIGXCPU` milta hai. zl-init har service ka miss counter rakhta hai.
-- **Main loop:** ek hi `epoll` loop: `signalfd` (child exit, SIGXCPU reports), `timerfd` (watchdog), aur ek control socket (`/run/zl/init.sock`) jisse `zl-ctl` command chalti hai.
+- **Main loop:** ek hi `poll` loop: `signalfd` (child exit, SIGXCPU reports), ready aur watchdog pipes (timeout bhi yahin), aur ek control socket (`/run/zl/init.sock`) jisse `zl-ctl` command chalti hai.
 - **Language:** C mein likho (tumhara firmware background, kam dependencies). Bas ek baat: PID 1 crash = poora phone reboot, isliye isse chhota rakho, parser simple rakho, aur har error pe crash nahi balki log.
 
 **Kaise banana hai:**
@@ -318,7 +318,8 @@ max_restarts = 3
 3. ~~cgroup aur `cpuset`~~: ho gaya ([`zl-rtsetup`](../architecture/init/rtsetup/README.md)), RT service apne CPU ke `zl.rtN` mein.
 4. ~~`sched_setattr` wrapper~~: ho gaya (`syscall(SYS_sched_setattr, ...)`), DL aur FIFO.
 5. ~~Dependency order~~: ho gaya; cycle ya missing `after` = service `blocked`, boot nahi rukta.
-6. `zl-ctl status` command: ho gaya. zl-init `/run/zl/init.sock` (sirf root) pe `status`, `start`, `stop`, `restart` leta hai ([result](../architecture/kernel/qemu/results/2026-12-27-zl-ctl.md)). `zl-ctl latency` baaki.
+6. ~~Watchdog~~: ho gaya. `[health] watchdog_ms`: service `zl_service_alive()` bhejti rahe, warna zl-init band karke restart niyam lagata hai ([result](../architecture/kernel/qemu/results/2026-12-27-zl-init-watchdog.md)).
+7. `zl-ctl status` command: ho gaya. zl-init `/run/zl/init.sock` (sirf root) pe `status`, `start`, `stop`, `restart` leta hai ([result](../architecture/kernel/qemu/results/2026-12-27-zl-ctl.md)). `zl-ctl latency` baaki.
 
 **Test:**
 

@@ -13,3 +13,4 @@ period_us = 10000
 [health]
 restart = "always"
 max_restarts = 3
+watchdog_ms = 1000           # DL service bhi har period "zinda hoon" bhejti hai

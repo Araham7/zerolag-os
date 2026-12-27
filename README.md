@@ -74,6 +74,7 @@ Har phase ke aakhir mein ek gate hai, jo pass hue bina aage nahi badhna. Phase 0
 | `zl-init` services: manifest files se services | ho gaya (QEMU TCG): `after` order, CPU/cgroup, DL/FIFO budget, kernel mana kare to `refused`, overrun ginti, crash pe restart, cycle pe `blocked` | [result](architecture/kernel/qemu/results/2026-12-27-zl-init-services.md) |
 | `zl-init`: service "ready" ke baad budget + memory lock | ho gaya (QEMU TCG): 300 ms taiyaari wali service strict mode mein bachi (purane tareeke se turant marti), memory lock check, ready timeout | [result](architecture/kernel/qemu/results/2026-12-27-zl-init-ready.md) |
 | `zl-ctl`: zl-init ka control socket | ho gaya (QEMU TCG): `status`, `start`, `stop`, `restart`; stop ke baad restart nahi, bhare CPU pe `ERR`, socket sirf root | [result](architecture/kernel/qemu/results/2026-12-27-zl-ctl.md) |
+| `zl-init` watchdog | ho gaya (QEMU TCG): atki service 500 ms mein band, restart niyam laga; DL service ke saath bhi chala, galat kill 0 | [result](architecture/kernel/qemu/results/2026-12-27-zl-init-watchdog.md) |
 | zl-ring, `zl-ctl latency`, zl-hwd sim | design ho gaya, code baaki | [`docs/architecture.md`](docs/architecture.md) |
 
 QEMU TCG ke latency number emulator ke hain, kernel ke nahi: TCG se sirf ye pakka hota hai ki config aur boot line sahi kaam karti hai.

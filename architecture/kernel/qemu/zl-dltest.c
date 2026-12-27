@@ -6,6 +6,8 @@
 //   zl-dltest pin CPU RD_CPUS        ek hi CPU ka mask DL ke saath (root domain se chhota) chalta hai ya nahi
 //   zl-dltest hog CPUS               har CPU pe ek normal (CFS) busy loop, band hone tak
 //   zl-dltest svc WORK_US [STARTUP_MS] [noready]
+//   zl-dltest wd ALIVE_MS HANG_AFTER_MS  watchdog test: har ALIVE_MS "zinda hoon" (zl_service_alive),
+//                                    HANG_AFTER_MS ke baad jaan bujh ke atak jaao (0 = kabhi nahi)
 //                                    dummy service (zl-init ke test ke liye): pehle STARTUP_MS CPU
 //                                    khaao (program ka load/taiyaari jaisa), phir zl_service_ready()
 //                                    (noready = kabhi mat bhejo), phir har period WORK_US CPU khaao.
@@ -388,8 +390,29 @@ static int cmd_svc(int argc, char **argv)
 	}
 	for (;;) {
 		burn_cpu_us(work);
+		zl_service_alive();                // watchdog ho to "zinda hoon" (har period, non-blocking)
 		if (sched_getscheduler(0) == SCHED_DEADLINE) sched_yield();   // DL: is period ka kaam khatam
 		else { struct timespec ts = { 0, 10000000 }; nanosleep(&ts, NULL); }
+	}
+}
+
+static int cmd_wd(int argc, char **argv)
+{
+	if (argc != 3) return fprintf(stderr, "use: wd ALIVE_MS HANG_AFTER_MS\n"), 2;
+	long alive = atol(argv[1]), hang = atol(argv[2]);
+	struct timespec t0, t, ts = { alive / 1000, (alive % 1000) * 1000000L };
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	printf("wd: har %ld ms zinda hoon, watchdog %d ms, %s\n", alive, zl_service_watchdog_ms(),
+	       hang ? "kuch der baad atkegi" : "kabhi nahi atkegi");
+	for (;;) {
+		nanosleep(&ts, NULL);
+		clock_gettime(CLOCK_MONOTONIC, &t);
+		long ms = (t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000;
+		if (hang && ms >= hang) {
+			printf("wd: %ld ms baad jaan bujh ke atak gayi (zinda hoon band)\n", ms);
+			for (;;) pause();
+		}
+		zl_service_alive();
 	}
 }
 
@@ -402,7 +425,8 @@ int main(int argc, char **argv)
 	}
 	signal(SIGXCPU, on_xcpu);
 	if (!strcmp(argv[1], "hog")) return cmd_hog(argc - 1, argv + 1);
-	if (!strcmp(argv[1], "svc")) return cmd_svc(argc - 1, argv + 1);   // memory lock service khud (zl_service_ready)
+	if (!strcmp(argv[1], "svc")) return cmd_svc(argc - 1, argv + 1);
+	if (!strcmp(argv[1], "wd")) return cmd_wd(argc - 1, argv + 1);   // memory lock service khud (zl_service_ready)
 	mlockall(MCL_CURRENT | MCL_FUTURE);
 	if (!strcmp(argv[1], "run")) return cmd_run(argc - 1, argv + 1);
 	if (!strcmp(argv[1], "admit")) return cmd_admit(argc - 1, argv + 1);

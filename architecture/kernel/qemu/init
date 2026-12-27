@@ -210,7 +210,7 @@ if [ "$TEST" = svc ]; then
   sleep 5
   st
   echo "-- zl-init boot log (services):"; grep -E 'test-|services' /run/zl/boot.log
-  echo; echo "===== [5/5] zl-ctl (control socket) ====="
+  echo; echo "===== [5/6] zl-ctl (control socket) ====="
   echo "\$ zl-ctl status"; zl-ctl status | head -4; echo "(exit $?)"
   echo "\$ zl-ctl stop test-uid"; zl-ctl stop test-uid; sleep 1
   echo "  test-uid ab: $(awk '$1 == "test-uid" {print $2, "pid", $3, "restarts", $7}' /run/zl/services) (restart nahi hona chahiye)"
@@ -223,6 +223,11 @@ if [ "$TEST" = svc ]; then
   echo "\$ zl-ctl stop nahi-hai"; zl-ctl stop nahi-hai; echo "(exit $?)"
   echo "\$ zl-ctl galat"; zl-ctl galat; echo "(exit $?)"
   echo "socket: $(ls -l /run/zl/init.sock | cut -c1-10)"
+  echo; echo "===== [6/6] watchdog ====="
+  echo "-- zl-init log (watchdog):"; grep -E 'watchdog|test-hangd|test-wdokd' /run/zl/boot.log
+  echo "-- halat (WATCHDOG = kitni baar watchdog ne band kiya):"
+  awk '$1 == "SERVICE" || $1 == "test-hangd" || $1 == "test-wdokd" || $1 == "test-audiod"' /run/zl/services
+  p=$(pid_of test-audiod); [ -n "$p" ] && [ "$p" -gt 1 ] && echo "test-audiod (DL + watchdog): policy $(awk '/^policy/{print $3}' /proc/$p/sched), env $(tr '\0' '\n' < /proc/$p/environ | grep ZL_WATCHDOG | tr '\n' ' ')"
   echo "kernel WARN/BUG: $(dmesg | grep -cE 'WARNING:|BUG:|lockup')"
   echo; echo "===== done (exit 0: zl-init services band karke power off karega) ====="
   exit 0

@@ -1,6 +1,6 @@
 # init/zl-init/: zl-init, ZeroLag OS ka PID 1
 
-Kernel ke baad sabse pehle chalne wala program, C mein ([`zl-init.c`](zl-init.c), ek file, sirf libc, ~730 line). Mounts, RT setup, manifest se services, main program, zombie safai, aur `/run/zl/init.sock` control socket ([`zl-ctl`](../zl-ctl/README.md)). Watchdog baad mein.
+Kernel ke baad sabse pehle chalne wala program, C mein ([`zl-init.c`](zl-init.c), ek file, sirf libc, ~780 line). Mounts, RT setup, manifest se services, main program, zombie safai, aur `/run/zl/init.sock` control socket ([`zl-ctl`](../zl-ctl/README.md)). Watchdog bhi (`[health] watchdog_ms`).
 
 ```mermaid
 flowchart TB
@@ -35,6 +35,8 @@ Har service ki ek `.toml` file (format: [`../manifests/`](../manifests/README.md
 
 Dhyan: budget `exec` se pehle lagta hai, to startup bhi pehle period mein ginta hai; isliye default `overrun = "throttle"`. Hal: `after_ready = true`. Service pehle normal scheduler pe taiyaari karti hai, phir [`zl_service.h`](zl_service.h) ka `zl_service_ready()` bulati hai (`[memory] lock = true` ho to mlockall bhi), aur zl-init us thread pe budget lagata hai. `ready_timeout_ms` tak ready nahi = band. `max_mb` = `RLIMIT_AS`. Status table mein `MLOCK_KB` (`VmLck`).
 
+Watchdog: `watchdog_ms` ho to service apne kaam ke loop se `zl_service_alive()` bulaye (1 byte, non-blocking, RT thread se bhi theek). Itni der khabar nahi = zl-init `SIGKILL`, `WATCHDOG` ginti, restart niyam. Ginti `ready` ke baad se ([result](../../kernel/qemu/results/2026-12-27-zl-init-watchdog.md)).
+
 ## Build
 
 ```bash
@@ -53,7 +55,7 @@ Services test: [`result`](../../kernel/qemu/results/2026-12-27-zl-init-services.
 
 - ~~service manifests, `after` order, DL budget, `SIGXCPU` ginti~~: ho gaya
 - ~~service "taiyaar" bataye tab DL lagana, `[memory]` lock aur max_mb~~: ho gaya ([result](../../kernel/qemu/results/2026-12-27-zl-init-ready.md))
-- watchdog
+- ~~watchdog~~: ho gaya ([result](../../kernel/qemu/results/2026-12-27-zl-init-watchdog.md))
 - ~~`zl-ctl` control socket (status/start/stop/restart)~~: ho gaya ([result](../../kernel/qemu/results/2026-12-27-zl-ctl.md))
 
 Wapas: [init/](../README.md)

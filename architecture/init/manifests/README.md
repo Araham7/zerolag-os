@@ -17,7 +17,8 @@ Har service ki ek TOML file (`/etc/zl/services/<naam>.toml`, file naam ke order 
 | `[memory] lock` | `true` = service ready se pehle mlockall kare, zl-init `VmLck` dekhta hai |
 | `[memory] max_mb` | `RLIMIT_AS` |
 | `[health] restart`, `max_restarts` | `always` / `on-failure` / `never`, kitni baar (default 3) |
+| `[health] watchdog_ms` | service itne ms mein `zl_service_alive()` na bheje to band + restart niyam (0 = watchdog nahi) ([result](../../kernel/qemu/results/2026-12-27-zl-init-watchdog.md)) |
 
-`watchdog_ms` abhi nahi padha jaata. Test manifests: [`../../kernel/qemu/test-services/`](../../kernel/qemu/test-services/), [result](../../kernel/qemu/results/2026-12-27-zl-init-services.md).
+Test manifests: [`../../kernel/qemu/test-services/`](../../kernel/qemu/test-services/), [result](../../kernel/qemu/results/2026-12-27-zl-init-services.md).
 
 Wapas: [architecture/](../../README.md)
