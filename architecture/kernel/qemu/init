@@ -440,7 +440,8 @@ fi
 if [ "$TEST" = net ]; then
   echo "===== [1/3] zl-net-test: veth jodi, alag namespace, test ka DHCP server ====="
   zl-net-test require; echo "(exit $?)"
-  echo; echo "===== [2/3] zl-wifi-test: nakli WiFi radios, test ka khula AP ====="
+  echo; echo "===== [2/3] zl-wpa-test + zl-wifi-test: WPA2 crypto, nakli WiFi radios, test ka AP (khula, phir WPA2) ====="
+  zl-wpa-test | tail -1
   zl-wifi-test require; echo "(exit $?)"
   echo; echo "===== [3/3] asli NIC (virtio-net) pe zl-netd, QEMU ka DHCP server ====="
   mkdir -p /run/zl

@@ -8,7 +8,9 @@
 #pragma GCC diagnostic ignored "-Wunused-result"   /* test ke pipe write/read */
 #include "zl_net.h"
 #include "zl_wifi.h"
+#include "zl_wpa.h"
 #include "test-dhcpd.h"
+#include <linux/if_packet.h>
 #include <errno.h>
 #include <ifaddrs.h>
 #include <linux/nl80211.h>
@@ -34,8 +36,15 @@ static uint64_t now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,
 static uint8_t bssid[6]; static int ap_if;
 static uint8_t beacon[128]; static int beacon_len, head_len;
 static const uint8_t RATES[] = { 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24 };
-static unsigned st_auth, st_assoc, st_gone, st_probe;
+static unsigned st_auth, st_assoc, st_gone, st_probe, st_wpa_ok, st_mic_fail;
 static uint8_t sta[6];
+/* WPA2 mode: SSID zl-test-wpa, password zerolag123, GTK index 1 */
+static int wpa_mode, pae = -1; static const char *ssid_now = "zl-test-ap"; static uint8_t ap_pmk[32], gtk[16]; static struct zl_wpa hs;
+static void pae_to(const uint8_t *mac, const uint8_t *f, int len)
+{
+	struct sockaddr_ll a = { .sll_family = AF_PACKET, .sll_protocol = htons(0x888E), .sll_ifindex = ap_if, .sll_halen = 6 };
+	memcpy(a.sll_addr, mac, 6); sendto(pae, f, (size_t)len, 0, (struct sockaddr *)&a, sizeof a);
+}
 static int mk_mgmt(uint8_t *f, int fc, const uint8_t *da)
 {
 	memset(f, 0, 24); f[0] = (uint8_t)fc; memcpy(f + 4, da, 6); memcpy(f + 10, bssid, 6); memcpy(f + 16, bssid, 6);
@@ -47,8 +56,8 @@ static void build_beacon(void)
 	uint8_t *f = beacon; int n = mk_mgmt(f, 0x80, bc);
 	memset(f + n, 0, 8); n += 8;                       /* timestamp: kernel bharta hai */
 	f[n++] = 100; f[n++] = 0;                          /* beacon interval 100 TU */
-	f[n++] = 0x01; f[n++] = 0;                         /* capability: ESS, privacy nahi (khula) */
-	f[n++] = 0; f[n++] = (uint8_t)strlen(SSID); memcpy(f + n, SSID, strlen(SSID)); n += (int)strlen(SSID);
+	f[n++] = wpa_mode ? 0x11 : 0x01; f[n++] = 0;       /* capability: ESS (+ privacy WPA2 mein) */
+	f[n++] = 0; f[n++] = (uint8_t)strlen(ssid_now); memcpy(f + n, ssid_now, strlen(ssid_now)); n += (int)strlen(ssid_now);
 	f[n++] = 1; f[n++] = sizeof RATES; memcpy(f + n, RATES, sizeof RATES); n += (int)sizeof RATES;
 	f[n++] = 3; f[n++] = 1; f[n++] = 1;                /* DS: channel 1 (2412 MHz) */
 	beacon_len = head_len = n;
@@ -60,7 +69,8 @@ static void ap_frame(struct zl_wifi *wa, const uint8_t *f, int len)
 	if (fc == 0x40) {                                   /* probe request: probe response = beacon ki body */
 		st_probe++;
 		memcpy(r, beacon, (size_t)beacon_len); r[0] = 0x50; memcpy(r + 4, sa, 6);
-		zl_wifi_send_frame(wa, ap_if, r, beacon_len);
+		int pl = beacon_len; if (wpa_mode) { memcpy(r + pl, zl_wpa_rsn_ie, ZL_WPA_RSN_IE_LEN); pl += ZL_WPA_RSN_IE_LEN; }
+		zl_wifi_send_frame(wa, ap_if, r, pl);
 	} else if (fc == 0xb0 && len >= 30) {               /* auth (open): seq 2, status 0 */
 		st_auth++;
 		n = mk_mgmt(r, 0xb0, sa); r[n++] = 0; r[n++] = 0; r[n++] = 2; r[n++] = 0; r[n++] = 0; r[n++] = 0;
@@ -71,12 +81,15 @@ static void ap_frame(struct zl_wifi *wa, const uint8_t *f, int len)
 		if (!nr) { memcpy(rates, RATES, sizeof RATES); nr = (int)sizeof RATES; for (int k = 0; k < nr; k++) rates[k] &= 0x7f; }
 		uint16_t listen = (uint16_t)(f[26] | f[27] << 8);
 		zl_wifi_del_station(wa, ap_if, sa);
-		int e = zl_wifi_new_station(wa, ap_if, sa, 1, 0x0001, rates, nr, listen ? listen : 10);
+		int e = zl_wifi_new_station2(wa, ap_if, sa, 1, wpa_mode ? 0x0011 : 0x0001, rates, nr, listen ? listen : 10, !wpa_mode);
 		n = mk_mgmt(r, fc == 0x20 ? 0x30 : 0x10, sa);
-		r[n++] = 0x01; r[n++] = 0; r[n++] = e ? 1 : 0; r[n++] = 0; r[n++] = 1; r[n++] = 0xc0;   /* capab, status, AID 1 */
+		r[n++] = wpa_mode ? 0x11 : 0x01; r[n++] = 0; r[n++] = e ? 1 : 0; r[n++] = 0; r[n++] = 1; r[n++] = 0xc0;   /* capab, status, AID 1 */
 		r[n++] = 1; r[n++] = sizeof RATES; memcpy(r + n, RATES, sizeof RATES); n += (int)sizeof RATES;
 		zl_wifi_send_frame(wa, ap_if, r, n);
-		if (!e) { st_assoc++; memcpy(sta, sa, 6); }
+		if (!e) {
+			st_assoc++; memcpy(sta, sa, 6);
+			if (wpa_mode) { uint8_t m1[256]; int l1; zl_wpa_ap_init(&hs, ap_pmk, bssid, sta, gtk, 1); zl_wpa_ap_msg1(&hs, m1, &l1); pae_to(sta, m1, l1); }
+		}
 	} else if (fc == 0xc0 || fc == 0xa0) { st_gone++; zl_wifi_del_station(wa, ap_if, sa); }
 }
 static void ap_main(void)
@@ -99,24 +112,47 @@ static void ap_main(void)
 	if (e) { fprintf(stderr, "    AP shuru nahi hua: %s\n", strerror(-e)); _exit(6); }
 	zl_nl_addr(nl, 1, ap_if, A("10.9.0.1"), 24);
 	int ds = dhcpd_open(ifn), es = echo_open("10.9.0.1");
+	pae = socket(AF_PACKET, SOCK_DGRAM | SOCK_NONBLOCK, htons(0x888E));
+	struct sockaddr_ll la = { .sll_family = AF_PACKET, .sll_protocol = htons(0x888E), .sll_ifindex = ap_if }; bind(pae, (struct sockaddr *)&la, sizeof la);
 	write(ctl[1], "r", 1);
 	for (;;) {
-		struct pollfd pf[4] = { { wf.fd, POLLIN, 0 }, { ds, POLLIN, 0 }, { es, POLLIN, 0 }, { ctl[1], POLLIN, 0 } };
-		poll(pf, 4, -1);
+		struct pollfd pf[5] = { { wf.fd, POLLIN, 0 }, { ds, POLLIN, 0 }, { es, POLLIN, 0 }, { ctl[1], POLLIN, 0 }, { pae, POLLIN, 0 } };
+		poll(pf, 5, -1);
+		if (pf[4].revents & POLLIN) {                   /* EAPOL: msg2 pe msg3, msg4 pe keys + port */
+			uint8_t f[1024], o[256]; struct sockaddr_ll fr; socklen_t fl = sizeof fr; ssize_t k; int ol;
+			while ((k = recvfrom(pae, f, sizeof f, 0, (struct sockaddr *)&fr, &fl)) > 0) {
+				if (!wpa_mode || memcmp(fr.sll_addr, sta, 6)) continue;
+				int rr = zl_wpa_ap_rx(&hs, f, (int)k, o, &ol);
+				if (rr == -4) st_mic_fail++;
+				if (ol) pae_to(sta, o, ol);
+				if (rr == ZL_WPA_DONE && !zl_wifi_new_key(&wa, ap_if, sta, 0, hs.ptk + 32, 16, NULL) && !zl_wifi_authorize(&wa, ap_if, sta)) st_wpa_ok++;
+			}
+		}
 		if (pf[0].revents & POLLIN) { uint8_t f[2048]; int l; while ((l = zl_wifi_recv_frame(&wf, f, sizeof f)) > 0) ap_frame(&wa, f, l); }
 		if (pf[1].revents & POLLIN) dhcpd_handle(ds);
 		if (pf[2].revents & POLLIN) echo_handle(es);
 		if (pf[3].revents & POLLIN) {
 			char m[32]; ssize_t k = read(ctl[1], m, sizeof m - 1); if (k <= 0) _exit(0); m[k] = 0;
+			if (!strcmp(m, "wpa")) {                     /* AP ko WPA2 banao: naya SSID, password, group key */
+				wpa_mode = 1; ssid_now = "zl-test-wpa";
+				zl_wpa_pmk("zerolag123", ssid_now, ap_pmk);
+				for (int i = 0; i < 16; i++) gtk[i] = (uint8_t)(0x40 + i * 3);
+				zl_wifi_stop_ap(&wa, ap_if);
+				build_beacon();
+				int se = zl_wifi_start_ap_rsn(&wa, ap_if, beacon, head_len, zl_wpa_rsn_ie, ZL_WPA_RSN_IE_LEN, ssid_now, 2412, 1);
+				int ke = zl_wifi_new_key(&wa, ap_if, NULL, 1, gtk, 16, NULL), de = zl_wifi_default_key(&wa, ap_if, 1);
+				if (se || ke || de) fprintf(stderr, "    WPA2 AP: start %d key %d default %d\n", se, ke, de);
+			}
 			if (!strcmp(m, "kick")) {                    /* AP station ko nikaale: deauth + station hatao */
 				uint8_t r[32]; int l = mk_mgmt(r, 0xc0, sta); r[l++] = 2; r[l++] = 0;   /* reason 2: auth ab valid nahi */
 				zl_wifi_send_frame(&wa, ap_if, r, l); zl_wifi_del_station(&wa, ap_if, sta);
 			}
-			char out[160]; int l = snprintf(out, sizeof out, "probe %u auth %u assoc %u gone %u acks %u", st_probe, st_auth, st_assoc, st_gone, S.acks);
+			char out[200]; int l = snprintf(out, sizeof out, "probe %u auth %u assoc %u gone %u acks %u wpa_ok %u mic_fail %u", st_probe, st_auth, st_assoc, st_gone, S.acks, st_wpa_ok, st_mic_fail);
 			write(ctl[1], out, (size_t)l);
 		}
 	}
 }
+static void ap_cmd(const char *c, char *o, size_t cap);
 static void ap_cmd(const char *c, char *o, size_t cap) { write(ctl[0], c, strlen(c)); ssize_t n = read(ctl[0], o, cap - 1); o[n > 0 ? n : 0] = 0; }
 static unsigned ap_stat(const char *k) { char o[160]; ap_cmd("stat", o, sizeof o); char *p = strstr(o, k); return p ? (unsigned)strtoul(p + strlen(k) + 1, NULL, 10) : 0; }
 
@@ -218,6 +254,52 @@ static int t_disconnect(void)
 	CHECK(idle && stays && has("ssid -"), "disconnect\n");
 	return 0;
 }
+static int t_wpa_needs(void)
+{
+	char o[200], r[4096]; ap_cmd("wpa", o, sizeof o);
+	CHECK(zl_net_cmd(SOCK, "SCAN wlan0", r, sizeof r) == 0, "SCAN\n");
+	int ok = 0;
+	for (int i = 0; i < 100 && !ok; i++) { msleep(100); zl_net_cmd(SOCK, "RESULTS wlan0", r, sizeof r); ok = strstr(r, "sec wpa2 ssid zl-test-wpa") != NULL; }
+	int e = zl_net_cmd(SOCK, "CONNECT wlan0 zl-test-wpa", r, sizeof r);
+	char r2[256]; int e2 = zl_net_cmd(SOCK, "CONNECT wlan0 zl-test-wpa\nchhota", r2, sizeof r2);
+	printf("    AP ab WPA2: scan mein \"sec wpa2\" %s; bina password CONNECT: %s; 6 akshar ka password: %s\n", ok ? "haan" : "nahi", e ? r : "?", e2 ? r2 : "?");
+	CHECK(ok && e && strstr(r, "needs_psk") && e2 && strstr(r2, "psk"), "wpa needs\n");
+	return 0;
+}
+static int t_wpa_wrong(void)
+{
+	char r[256]; unsigned mf0 = ap_stat("mic_fail");
+	CHECK(zl_net_cmd(SOCK, "CONNECT wlan0 zl-test-wpa\ngalat-password", r, sizeof r) == 0, "CONNECT: %s\n", r);
+	int failed = 0; for (int i = 0; i < 160 && !failed; i++) { failed = fld("wpa_fail") >= 1; msleep(50); }
+	unsigned mf = ap_stat("mic_fail") - mf0;
+	printf("    galat password: AP ko MIC nahi mila %u baar, zl-netd wpa_fail %ld, IP %s, AP ne port nahi khola (wpa_ok %u)\n", mf, fld("wpa_fail"),
+	       kernel_ip("wlan0", NULL) ? "MILA (galat)" : "nahi", ap_stat("wpa_ok"));
+	CHECK(failed && mf >= 1 && !kernel_ip("wlan0", NULL) && ap_stat("wpa_ok") == 0, "galat password\n");
+	return 0;
+}
+static int t_wpa_ok(void)
+{
+	char r[256]; uint64_t t0 = now_ms();
+	CHECK(zl_net_cmd(SOCK, "CONNECT wlan0 zl-test-wpa\nzerolag123", r, sizeof r) == 0, "CONNECT: %s\n", r);
+	int ok = wait_for("port khula", 15000); uint64_t t1 = now_ms();
+	int b = ok && wait_for("state bound", 10000); uint64_t t2 = now_ms();
+	char l[1200] = ""; line(l, sizeof l); char *w = strstr(l, " wifi ");
+	printf("    sahi password: handshake + port %llu ms, IP %llu ms (PBKDF2 4096 iterations shamil); AP wpa_ok %u\n   %s\n",
+	       (unsigned long long)(t1 - t0), (unsigned long long)(t2 - t0), ap_stat("wpa_ok"), w ? w : l);
+	CHECK(ok && b && ap_stat("wpa_ok") >= 1 && kernel_ip("wlan0", "10.9.0.100"), "wpa ok\n");
+	return 0;
+}
+static int t_wpa_path(void)
+{
+	/* CCMP keys dono taraf sahi hon tabhi frames decrypt hote: echo chale = keys mile */
+	int s = socket(AF_INET, SOCK_DGRAM, 0); struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(7), .sin_addr.s_addr = A("10.9.0.1") };
+	struct timeval tv = { 1, 0 }; setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+	int got = 0; for (int i = 0; i < 20; i++) { char b[16]; sendto(s, "zl", 2, 0, (struct sockaddr *)&to, sizeof to); if (recv(s, b, sizeof b, 0) == 2) got++; }
+	close(s);
+	printf("    encrypted (CCMP) raaste AP tak UDP echo: 20 mein %d\n", got);
+	CHECK(got == 20, "wpa path\n");
+	return 0;
+}
 static int t_term(void)
 {
 	int ex = stop(&netd, SIGTERM);
@@ -235,7 +317,7 @@ int main(int argc, char **argv)
 	int i0 = -1, i1 = -1;
 	for (int i = 0; i < n; i++) { if (!strcmp(wi[i].name, "wlan0")) i0 = i; if (!strcmp(wi[i].name, "wlan1")) i1 = i; }
 	if (i0 < 0 || i1 < 0) {
-		printf("SKIP 1-8: nakli WiFi radios (wlan0, wlan1) nahi: test kernel (CONFIG_MAC80211_HWSIM) aur root chahiye\n");
+		printf("SKIP 1-12: nakli WiFi radios (wlan0, wlan1) nahi: test kernel (CONFIG_MAC80211_HWSIM) aur root chahiye\n");
 		if (require) fails++;
 		printf("%s: %d fail\n", fails ? "FAIL" : "PASS", fails); return fails;
 	}
@@ -261,7 +343,11 @@ int main(int argc, char **argv)
 	result("5 AP ne nikala: address hata, khud phir juda", t_kick());
 	result("6 ijazat: RESULTS sab, SCAN/CONNECT sirf root", t_perm());
 	result("7 DISCONNECT: chhoda, phir nahi juda", t_disconnect());
-	result("8 SIGTERM", t_term());
+	result("8 WPA2 AP: scan mein wpa2, bina password mana", t_wpa_needs());
+	result("9 galat password: handshake fail, IP nahi", t_wpa_wrong());
+	result("10 sahi password: 4-way handshake, keys, port, IP", t_wpa_ok());
+	result("11 encrypted raasta: AP tak UDP", t_wpa_path());
+	result("12 SIGTERM", t_term());
 	stop(&netd, SIGKILL); kill(ap, SIGKILL); waitpid(ap, NULL, 0); unlink(RES);
 	printf("%s: %d fail\n", fails ? "FAIL" : "PASS", fails);
 	return fails;

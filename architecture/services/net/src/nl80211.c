@@ -184,7 +184,24 @@ int zl_wifi_results(struct zl_wifi *w, int ifindex, struct zl_wifi_bss *out, int
 	return e ? e : l.n;
 }
 
+#define SUITE_CCMP 0x000FAC04
+#define SUITE_PSK  0x000FAC02
+/* WPA2 ke attrs (CONNECT aur START_AP dono mein): kernel ko batao ki data port 4-way handshake tak band */
+static void put_rsn(struct msg *m, const uint8_t *rsn_ie, int rsn_len, int with_ie)
+{
+	putflag(m, NL80211_ATTR_PRIVACY);
+	put32(m, NL80211_ATTR_WPA_VERSIONS, NL80211_WPA_VERSION_2);
+	put32(m, NL80211_ATTR_CIPHER_SUITES_PAIRWISE, SUITE_CCMP);
+	put32(m, NL80211_ATTR_CIPHER_SUITE_GROUP, SUITE_CCMP);
+	put32(m, NL80211_ATTR_AKM_SUITES, SUITE_PSK);
+	putflag(m, NL80211_ATTR_CONTROL_PORT);
+	if (with_ie) put(m, NL80211_ATTR_IE, rsn_ie, (size_t)rsn_len);
+}
 int zl_wifi_connect(struct zl_wifi *w, int ifindex, const char *ssid, const uint8_t *bssid, uint32_t freq)
+{
+	return zl_wifi_connect_rsn(w, ifindex, ssid, bssid, freq, NULL, 0);
+}
+int zl_wifi_connect_rsn(struct zl_wifi *w, int ifindex, const char *ssid, const uint8_t *bssid, uint32_t freq, const uint8_t *rsn_ie, int rsn_len)
 {
 	struct msg m; m_init(&m, w->family, NL80211_CMD_CONNECT, 0);
 	put32(&m, NL80211_ATTR_IFINDEX, (uint32_t)ifindex);
@@ -192,6 +209,50 @@ int zl_wifi_connect(struct zl_wifi *w, int ifindex, const char *ssid, const uint
 	if (bssid) put(&m, NL80211_ATTR_MAC, bssid, 6);
 	if (freq) put32(&m, NL80211_ATTR_WIPHY_FREQ, freq);
 	put32(&m, NL80211_ATTR_AUTH_TYPE, NL80211_AUTHTYPE_OPEN_SYSTEM);
+	if (rsn_ie) put_rsn(&m, rsn_ie, rsn_len, 1);
+	return xfer(w->fd, &m, NULL, NULL);
+}
+/* key kernel mein: mac = pairwise (us station ka), NULL = group. seq = group ka RSC (6 bytes) */
+int zl_wifi_new_key(struct zl_wifi *w, int ifindex, const uint8_t *mac, int idx, const uint8_t *key, int klen, const uint8_t *seq)
+{
+	struct msg m; m_init(&m, w->family, NL80211_CMD_NEW_KEY, 0);
+	put32(&m, NL80211_ATTR_IFINDEX, (uint32_t)ifindex);
+	if (mac) put(&m, NL80211_ATTR_MAC, mac, 6);
+	struct nlattr *k = put(&m, NL80211_ATTR_KEY, NULL, 0);
+	put(&m, NL80211_KEY_DATA, key, (size_t)klen);
+	uint8_t i8 = (uint8_t)idx; put(&m, NL80211_KEY_IDX, &i8, 1);
+	put32(&m, NL80211_KEY_CIPHER, SUITE_CCMP);
+	if (seq) put(&m, NL80211_KEY_SEQ, seq, 6);
+	put32(&m, NL80211_KEY_TYPE, mac ? NL80211_KEYTYPE_PAIRWISE : NL80211_KEYTYPE_GROUP);
+	nest_end(&m, k);
+	return xfer(w->fd, &m, NULL, NULL);
+}
+/* AP: group key se bhejna (broadcast/multicast) */
+int zl_wifi_default_key(struct zl_wifi *w, int ifindex, int idx)
+{
+	struct msg m; m_init(&m, w->family, NL80211_CMD_SET_KEY, 0);
+	put32(&m, NL80211_ATTR_IFINDEX, (uint32_t)ifindex);
+	struct nlattr *k = put(&m, NL80211_ATTR_KEY, NULL, 0);
+	uint8_t i8 = (uint8_t)idx; put(&m, NL80211_KEY_IDX, &i8, 1);
+	putflag(&m, NL80211_KEY_DEFAULT);
+	struct nlattr *t = put(&m, NL80211_KEY_DEFAULT_TYPES, NULL, 0);
+	putflag(&m, NL80211_KEY_DEFAULT_TYPE_MULTICAST); nest_end(&m, t);
+	nest_end(&m, k);
+	return xfer(w->fd, &m, NULL, NULL);
+}
+/* handshake ke baad data port kholo (phone pe mac = AP, AP pe mac = station) */
+int zl_wifi_authorize(struct zl_wifi *w, int ifindex, const uint8_t *mac)
+{
+	struct msg m; m_init(&m, w->family, NL80211_CMD_SET_STATION, 0);
+	put32(&m, NL80211_ATTR_IFINDEX, (uint32_t)ifindex); put(&m, NL80211_ATTR_MAC, mac, 6);
+	struct nl80211_sta_flag_update fu = { .mask = 1u << NL80211_STA_FLAG_AUTHORIZED, .set = 1u << NL80211_STA_FLAG_AUTHORIZED };
+	put(&m, NL80211_ATTR_STA_FLAGS2, &fu, sizeof fu);
+	return xfer(w->fd, &m, NULL, NULL);
+}
+int zl_wifi_stop_ap(struct zl_wifi *w, int ifindex)
+{
+	struct msg m; m_init(&m, w->family, NL80211_CMD_STOP_AP, 0);
+	put32(&m, NL80211_ATTR_IFINDEX, (uint32_t)ifindex);
 	return xfer(w->fd, &m, NULL, NULL);
 }
 int zl_wifi_disconnect(struct zl_wifi *w, int ifindex)
@@ -239,6 +300,10 @@ int zl_wifi_wiphy_netns(struct zl_wifi *w, uint32_t wiphy, int pid)
 }
 int zl_wifi_start_ap(struct zl_wifi *w, int ifindex, const uint8_t *head, int hl, const uint8_t *tail, int tl, const char *ssid, uint32_t freq)
 {
+	return zl_wifi_start_ap_rsn(w, ifindex, head, hl, tail, tl, ssid, freq, 0);
+}
+int zl_wifi_start_ap_rsn(struct zl_wifi *w, int ifindex, const uint8_t *head, int hl, const uint8_t *tail, int tl, const char *ssid, uint32_t freq, int wpa2)
+{
 	struct msg m; m_init(&m, w->family, NL80211_CMD_START_AP, 0);
 	put32(&m, NL80211_ATTR_IFINDEX, (uint32_t)ifindex);
 	put(&m, NL80211_ATTR_BEACON_HEAD, head, (size_t)hl);
@@ -249,6 +314,7 @@ int zl_wifi_start_ap(struct zl_wifi *w, int ifindex, const uint8_t *head, int hl
 	put32(&m, NL80211_ATTR_AUTH_TYPE, NL80211_AUTHTYPE_OPEN_SYSTEM);
 	put32(&m, NL80211_ATTR_WIPHY_FREQ, freq); put32(&m, NL80211_ATTR_CHANNEL_WIDTH, NL80211_CHAN_WIDTH_20_NOHT);
 	put32(&m, NL80211_ATTR_CENTER_FREQ1, freq);
+	if (wpa2) put_rsn(&m, NULL, 0, 0);
 	return xfer(w->fd, &m, NULL, NULL);
 }
 /* mgmt frames (auth, assoc ...) isi socket pe aayenge (w->fd ke portid pe); match = frame ke shuru ke bytes */
@@ -281,12 +347,16 @@ int zl_wifi_recv_frame(struct zl_wifi *w, uint8_t *f, int cap)
 }
 int zl_wifi_new_station(struct zl_wifi *w, int ifindex, const uint8_t *mac, uint16_t aid, uint16_t capab, const uint8_t *rates, int nr, uint16_t listen)
 {
+	return zl_wifi_new_station2(w, ifindex, mac, aid, capab, rates, nr, listen, 1);
+}
+int zl_wifi_new_station2(struct zl_wifi *w, int ifindex, const uint8_t *mac, uint16_t aid, uint16_t capab, const uint8_t *rates, int nr, uint16_t listen, int authorized)
+{
 	struct msg m; m_init(&m, w->family, NL80211_CMD_NEW_STATION, 0);
 	put32(&m, NL80211_ATTR_IFINDEX, (uint32_t)ifindex); put(&m, NL80211_ATTR_MAC, mac, 6);
 	put16(&m, NL80211_ATTR_STA_AID, aid); put16(&m, NL80211_ATTR_STA_CAPABILITY, capab);
 	put(&m, NL80211_ATTR_STA_SUPPORTED_RATES, rates, (size_t)nr); put16(&m, NL80211_ATTR_STA_LISTEN_INTERVAL, listen);
 	struct nl80211_sta_flag_update fu = { .mask = (1u << NL80211_STA_FLAG_AUTHENTICATED) | (1u << NL80211_STA_FLAG_ASSOCIATED) | (1u << NL80211_STA_FLAG_AUTHORIZED),
-	                                      .set = (1u << NL80211_STA_FLAG_AUTHENTICATED) | (1u << NL80211_STA_FLAG_ASSOCIATED) | (1u << NL80211_STA_FLAG_AUTHORIZED) };
+	                                      .set = (1u << NL80211_STA_FLAG_AUTHENTICATED) | (1u << NL80211_STA_FLAG_ASSOCIATED) | (authorized ? 1u << NL80211_STA_FLAG_AUTHORIZED : 0) };
 	put(&m, NL80211_ATTR_STA_FLAGS2, &fu, sizeof fu);
 	return xfer(w->fd, &m, NULL, NULL);
 }
