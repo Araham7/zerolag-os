@@ -96,6 +96,7 @@ Har phase ke aakhir mein ek gate hai, jo pass hue bina aage nahi badhna. Phase 0
 | zl-admitd kernel ke saare DL tasks ginta hai (zl-init services bhi) | ho gaya (QEMU arm64): CPU 3 pe bahar ka 0.4 DL task `kernel_other` dikha, 0.9 wali app ko kernel `EBUSY` ke bajaye `DENY` + offer 5500 us | [result](architecture/kernel/qemu/results/2026-12-27-admit-kernel-scan.md) |
 | zl-admitd contract renegotiation (hard ke liye soft contracts apne min tak kam, phir wapas) | ho gaya (PC + QEMU arm64): kernel pe music 6 ms se 4.5 ms hua, call ko DEADLINE mila, call jaate hi music ko 6 ms wapas; 9/9 tests | [result](architecture/kernel/qemu/results/2026-12-27-admit-renegotiation.md) |
 | zl-hwd recording replay (`zl-hw record`, `signal = "replay"`) | ho gaya (PC + QEMU arm64): 10/10 tests; sim se record karke replay pe zl-sensord sahi orientation deta hai | [result](architecture/kernel/qemu/results/2026-12-27-zl-hwd-replay.md) |
+| threaded RT cgroups (`zl-rtsetup --threaded`): process ka sirf RT thread RT CPU pe | ho gaya (QEMU arm64): audio-spk, audio-mic, sensord-fusion DEADLINE pe RT CPUs pe, baaki threads CPU 0-1 pe, band = threads wapas | [result](architecture/kernel/qemu/results/2026-12-27-threaded-rt-cgroups.md) |
 | asli backends (gpiod, iio, alsa), app volume/stereo, thermal pe renegotiation | design ho gaya, code baaki | [`docs/architecture.md`](docs/architecture.md) |
 
 QEMU TCG ke latency number emulator ke hain, kernel ke nahi: TCG se sirf ye pakka hota hai ki config aur boot line sahi kaam karti hai.

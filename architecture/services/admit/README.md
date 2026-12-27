@@ -29,6 +29,8 @@ flowchart TB
 - **Counter-offer:** sabse khaali CPU pe isi period mein kitna runtime (`offer_runtime_us`), ya isi runtime pe kitna lamba period (`offer_period_us`).
 - **Kernel ke baaki DL tasks bhi hisaab mein:** zl-admitd ke bahar ke DL tasks (jaise zl-init ke budget wale services) bhi kernel mein hain. Har `ADMIT` aur `LIST` pe zl-admitd `/proc` ke threads `sched_getattr` se padhta hai, aur jo DL thread ek RT CPU pe hai uska hissa `kernel_other` ban ke us CPU ke `used` mein judta hai. Isliye aisa CPU bhara dikhta hai aur app ko kernel `EBUSY` ke bajaye saaf `DENY why=cpu` + counter-offer milta hai ([result](../../kernel/qemu/results/2026-12-27-admit-kernel-scan.md)). Phir bhi kernel `EBUSY` de to `DENY why=kernel`. `--no-kernel-scan` se band.
 
+**Threaded RT cgroups (`zl-rtsetup --threaded`):** RT cgroup threaded ho to zl-admitd sirf contract wala thread `cgroup.threads` mein daalta hai (warna poora process `cgroup.procs` mein), ek process ke threads alag RT CPUs pe ho sakte hain, aur contract khatam hone pe thread root cgroup (housekeeping) mein wapas ([result](../../kernel/qemu/results/2026-12-27-threaded-rt-cgroups.md)).
+
 **Kernel pe lagana do kadam mein kyun:** kernel `SCHED_DEADLINE` dete waqt thread ke *abhi ke* CPU ka root domain dekhta hai. Cgroup badalne se thread ki affinity badal jaati hai, par soya hua thread agle wake tak purane (housekeeping) CPU pe rehta hai, tab `EPERM`. Isliye zl-admitd pehle `MOVED` bhejta hai, library (`zl_admit_request`) thread ke naye CPU pe aane tak rukti hai, phir `APPLY`.
 
 ## Daemons ke liye: `zl_admit_rt_thread`

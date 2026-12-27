@@ -351,7 +351,13 @@ static void svc_child(struct svc *v, int errfd, int readyw, int wdw)
 	const char *stage = "";
 	if (!strcmp(v->class_, "rt")) {
 		char p[128], pid[16];
-		snprintf(p, sizeof(p), "/sys/fs/cgroup/zl.rt%d/cgroup.procs", v->cpu);
+		// zl-rtsetup --threaded: cgroup "threaded" hai to cgroup.threads (exec se pehle yahi ek thread hai,
+		// aur service ke naye threads isi cgroup mein paida honge)
+		char ty[32] = "";
+		snprintf(p, sizeof(p), "/sys/fs/cgroup/zl.rt%d/cgroup.type", v->cpu);
+		int tf = open(p, O_RDONLY | O_CLOEXEC);
+		if (tf >= 0) { if (read(tf, ty, sizeof(ty) - 1) < 0) ty[0] = 0; close(tf); }
+		snprintf(p, sizeof(p), "/sys/fs/cgroup/zl.rt%d/%s", v->cpu, strncmp(ty, "threaded", 8) ? "cgroup.procs" : "cgroup.threads");
 		snprintf(pid, sizeof(pid), "%d", getpid());
 		int fd = open(p, O_WRONLY | O_CLOEXEC);
 		if (fd < 0 || write(fd, pid, strlen(pid)) < 0) { e = errno; stage = "cgroup"; }

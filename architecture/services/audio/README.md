@@ -48,7 +48,7 @@ make asan
 cat /run/zl/audio    # halat
 ```
 
-Options: `--hw-sock`, `--cap-sock`, `--mic NODE|none` (default `/hw/mic/0`; `none` = sirf apps), `--out-sock` (default `/run/zl/audio.sock`), `--play-sock` (default `/run/zl/audio-play.sock`), `--app-prefill N` (default 2), `--admit-runtime-us N` (speaker thread ka contract zl-admitd se, period 1 ms; 0 = mat maango; [result](../../kernel/qemu/results/2026-12-27-daemons-admit.md)), `--admit-sock`, `--status` (default `/run/zl/audio`), `--gain-db`, `--limit 0..1` (default 0.9), `--prefill N` (default 2), `--max-fill N` (default prefill + 4), `--cpu`, `--fifo`, `--no-mlock`. zl-init manifest: [`../../kernel/qemu/test-services/10-audio.toml`](../../kernel/qemu/test-services/10-audio.toml) jaisa (`zl_service_ready`, watchdog).
+Options: `--hw-sock`, `--cap-sock`, `--mic NODE|none` (default `/hw/mic/0`; `none` = sirf apps), `--out-sock` (default `/run/zl/audio.sock`), `--play-sock` (default `/run/zl/audio-play.sock`), `--app-prefill N` (default 2), `--admit-runtime-us N` (speaker thread ka contract zl-admitd se, period 1 ms, aur mila to mic thread ka bhi chhota contract 100/1000 us; 0 = mat maango; [result](../../kernel/qemu/results/2026-12-27-daemons-admit.md)), `--admit-sock`, `--status` (default `/run/zl/audio`), `--gain-db`, `--limit 0..1` (default 0.9), `--prefill N` (default 2), `--max-fill N` (default prefill + 4), `--cpu`, `--fifo`, `--no-mlock`. zl-init manifest: [`../../kernel/qemu/test-services/10-audio.toml`](../../kernel/qemu/test-services/10-audio.toml) jaisa (`zl_service_ready`, watchdog).
 
 **Halat file (`/run/zl/audio`):**
 

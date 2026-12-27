@@ -47,4 +47,4 @@ zl-admitd ne dono ko alag RT CPU diye (sabse khaali CPU), aur kernel ne dono thr
 
 - **Ab ek hisaab:** zl-admitd ko pata hai kaunsa daemon kis RT CPU pe kitna leta hai, aur app ke contract usi hisaab mein fit hote hain.
 - **Gir ke bhi chalta hai:** zl-admitd na ho ya mana kare, daemon pehle jaisa `--cpu/--fifo` pe chalta hai aur wajah halat file aur log mein likhta hai.
-- **Poora process RT CPU pe:** cgroup process ka hota hai, isliye zl-audiod ke mic aur play threads bhi `zl.rt2` mein chale jaate hain. Aage: sirf RT thread ko alag (threaded cgroup) karna, aur budget asli hardware pe naapna.
+- **Poora process RT CPU pe:** cgroup process ka hota hai, isliye zl-audiod ke mic aur play threads bhi `zl.rt2` mein chale jaate hain. Iska hal: [threaded RT cgroups](2026-12-27-threaded-rt-cgroups.md). Aage: budget asli hardware pe naapna.

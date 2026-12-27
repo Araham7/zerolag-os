@@ -65,7 +65,8 @@ static struct {
 	int no_mic;                      /* --mic none: sirf apps */
 	const char *admit_sock;
 	uint32_t admit_rt;               /* >0: speaker thread ka contract zl-admitd se (runtime_us / 1000 us) */
-	int admit_fd, rt_cpu;
+	int admit_fd, rt_cpu, mic_admit_fd;
+	char mic_rt_desc[256];
 	_Atomic int rt_ready;
 	char rt_desc[256];
 	uint32_t app_prefill;
@@ -120,8 +121,12 @@ static void *mic_thread(void *arg)
 	zl_log_thread_init("audio-mic", 64);
 	/* mic thread bhi RT: speaker ke CPU pe, ek priority neeche (speaker ki ghadi pehle) */
 	while (!atomic_load(&A.rt_ready) && !g_stop) msleep(5);    /* speaker thread ka CPU tay ho jaaye */
-	if (A.rt_cpu >= 0) { cpu_set_t cs; CPU_ZERO(&cs); CPU_SET(A.rt_cpu, &cs); pthread_setaffinity_np(pthread_self(), sizeof cs, &cs); }
-	if (A.fifo > 1) { struct sched_param sp = { .sched_priority = A.fifo - 1 }; pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp); }
+	/* mic thread bhi RT kaam hai: speaker ko contract mila to iska bhi chhota contract (threaded RT cgroups mein
+	   ye alag thread hai, warna housekeeping pe reh jaata); nahi to speaker ke CPU pe, ek priority neeche */
+	struct zl_admit_rt ro = { .sock = A.admit_sock, .name = "zl-audiod.mic", .cls = ZL_CLASS_FIRM,
+	                          .runtime_us = A.admit_fd >= 0 ? 100 : 0, .period_us = 1000, .cpu = A.rt_cpu, .fifo = A.fifo > 1 ? A.fifo - 1 : 0 };
+	int mcpu;
+	A.mic_admit_fd = zl_admit_rt_thread(&ro, A.mic_rt_desc, sizeof A.mic_rt_desc, &mcpu);
 	uint32_t back = 50;
 	while (!g_stop) {
 		int tok = -1;
@@ -405,6 +410,7 @@ static void write_status(void)
 	        A.state || A.no_mic ? "chal_raha" : "prefill", A.no_mic ? "band" : ms[A.mic_state & 3], on ? "" : " ", on ? "" : A.mic_why, (unsigned long long)A.mic_blocks,
 	        (unsigned long long)A.mic_opens, (unsigned long long)A.mic_reconnects);
 	fprintf(f, "rt %s\n", A.rt_desc);
+	if (!A.no_mic) fprintf(f, "mic_rt %s\n", A.mic_rt_desc);
 	fprintf(f, "periods %llu\nplayed %llu\nsilence %llu\nxruns %llu\ndropped %llu\nlimited %llu\nlate_ticks %llu\nfifo %u\nprefill %u\n",
 	        (unsigned long long)A.periods, (unsigned long long)A.played, (unsigned long long)A.silence, (unsigned long long)A.xruns,
 	        (unsigned long long)A.dropped, (unsigned long long)A.limited, (unsigned long long)A.late_ticks, qdepth(), A.prefill);
@@ -440,7 +446,7 @@ int zl_audiod_main(int argc, char **argv)
 	memset(&A, 0, sizeof A);
 	A.hw_sock = ZL_HW_SOCK; A.cap_sock = ZL_CAP_APP_SOCK; A.mic = "/hw/mic/0";
 	A.out_sock = "/run/zl/audio.sock"; A.status = "/run/zl/audio"; A.play_sock = "/run/zl/audio-play.sock";
-	A.app_prefill = 2; A.admit_fd = -1; A.rt_cpu = -1;
+	A.app_prefill = 2; A.admit_fd = -1; A.rt_cpu = -1; A.mic_admit_fd = -1;
 	for (int i = 0; i < MAX_APPS; i++) A.app[i].fd = -1;
 	A.gain = 1.0; A.limit = 0.9; A.prefill = 2; A.max_fill = 0; A.cpu = -1;
 	for (int i = 1; i < argc; i++) {
@@ -514,6 +520,7 @@ int zl_audiod_main(int argc, char **argv)
 	for (int i = 0; i < MAX_APPS; i++) if (atomic_load(&A.app[i].st)) app_free(&A.app[i]);
 	close(A.play_lfd); unlink(A.play_sock);
 	if (A.admit_fd >= 0) close(A.admit_fd);         /* contract khatam */
+	if (A.mic_admit_fd >= 0) close(A.mic_admit_fd);
 	write_status();
 	zl_ring_server_destroy(A.srv);
 	zl_ring_destroy(A.out);

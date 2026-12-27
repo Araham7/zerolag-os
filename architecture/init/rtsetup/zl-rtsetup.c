@@ -15,6 +15,8 @@
 //
 // Use:
 //   zl-rtsetup --rt 2-3 [--hk 0-1] [--prefix zl.rt] [--cg /sys/fs/cgroup] [--irq 45:3 ...]
+//   zl-rtsetup --rt 2-3 --threaded   RT cgroups "threaded": ek process ka sirf RT thread RT CPU pe,
+//                                    baaki threads housekeeping pe (cgroup.threads mein tid likho)
 //   zl-rtsetup --rt 2-3 --check      kuch badlo mat, sirf halat batao
 //   zl-rtsetup --rt 2-3 --undo       partitions hatao (member + rmdir)
 //
@@ -44,7 +46,7 @@
 #define MAXIRQ 32
 
 static const char *cgroot = "/sys/fs/cgroup", *prefix = "zl.rt";
-static int nfail, nwarn;
+static int nfail, nwarn, threaded;
 
 #define LOG(kind, ...) do { printf("zl-rtsetup: %-4s ", kind); printf(__VA_ARGS__); putchar('\n'); } while (0)
 #define OK(...)   LOG("ok", __VA_ARGS__)
@@ -171,6 +173,13 @@ static void step_partitions(const cpu_set_t *rt)
 		if (!CPU_ISSET(c, rt)) continue;
 		snprintf(p, sizeof(p), "%s/%s%d", cgroot, prefix, c);
 		if (mkdir(p, 0755) && errno != EEXIST) { FAIL("%s banana: %s", p, strerror(errno)); continue; }
+		if (threaded) {
+			snprintf(p, sizeof(p), "%s/%s%d/cgroup.type", cgroot, prefix, c);
+			int te = write_str(p, "threaded");
+			read_str(p, v, sizeof(v));
+			if (strcmp(v, "threaded")) { FAIL("%s%d cgroup.type threaded nahi bana: \"%s\" %s", prefix, c, v, te ? strerror(-te) : ""); continue; }
+			OK("%s%d: threaded (sirf RT threads, process nahi)", prefix, c);
+		}
 		snprintf(p, sizeof(p), "%s/%s%d/cpuset.cpus", cgroot, prefix, c);
 		snprintf(v, sizeof(v), "%d", c);
 		int e = write_str(p, v);
@@ -316,7 +325,7 @@ static void step_undo(const cpu_set_t *rt)
 static int usage(void)
 {
 	fprintf(stderr, "use: zl-rtsetup --rt LIST [--hk LIST] [--prefix zl.rt] [--cg /sys/fs/cgroup]\n"
-	                "                 [--irq IRQ:CPU]... [--check | --undo]\n");
+	                "                 [--irq IRQ:CPU]... [--threaded] [--check | --undo]\n");
 	return 2;
 }
 
@@ -330,6 +339,7 @@ int main(int argc, char **argv)
 		const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
 		if (!strcmp(a, "--check")) { check = 1; continue; }
 		if (!strcmp(a, "--undo")) { undo = 1; continue; }
+		if (!strcmp(a, "--threaded")) { threaded = 1; continue; }
 		if (!v) return usage();
 		i++;
 		if (!strcmp(a, "--rt")) { if (parse_list(v, &rt)) return usage(); have_rt = 1; }

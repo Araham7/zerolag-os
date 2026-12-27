@@ -43,6 +43,7 @@ struct contract {
 	uint32_t id, runtime, deadline, period;
 	uint32_t want_rt, min_rt;              /* maanga runtime; soft ko renegotiation mein kitna tak kam kar sakte */
 	int      cls, cpu, applied, pending;   /* pending: cgroup mein daala, APPLY ka intezaar */
+	int      threaded;                     /* sirf ye thread RT cgroup mein (cgroup.threads) */
 	double   u;
 	pid_t    pid, tid;
 	uid_t    uid;
@@ -99,6 +100,27 @@ static double thermal_max(void)
 	}
 	closedir(d);
 	return mx;
+}
+
+/* zl-rtsetup --threaded: RT cgroup "threaded" hai to sirf contract wala thread jaata hai (cgroup.threads),
+ * process ke baaki threads housekeeping pe rehte hain, aur ek process ke threads alag RT CPUs pe ho sakte. */
+static int cg_threaded(int cpu)
+{
+	char p[256], v[32] = "";
+	snprintf(p, sizeof p, "%s/%s%d/cgroup.type", D.cg, D.prefix, cpu);
+	FILE *f = fopen(p, "re"); if (!f) return 0;
+	if (!fgets(v, sizeof v, f)) v[0] = 0;
+	fclose(f);
+	return !strncmp(v, "threaded", 8);
+}
+static int cg_write(const char *dir, const char *file, pid_t id)
+{
+	char p[256], b[16]; snprintf(p, sizeof p, "%s/%s", dir, file);
+	int fd = open(p, O_WRONLY | O_CLOEXEC);
+	int l = snprintf(b, sizeof b, "%d", (int)id);
+	int ok = fd >= 0 && write(fd, b, (size_t)l) == l, er = errno;
+	if (fd >= 0) close(fd);
+	return ok ? 0 : -er;
 }
 
 static int cpu_idx(int cpu) { for (int i = 0; i < D.n_cpus; i++) if (D.cpus[i] == cpu) return i; return -1; }
@@ -170,6 +192,10 @@ static void release(struct contract *k)
 	if (k->applied) {
 		char p[64]; snprintf(p, sizeof p, "/proc/%d/task/%d", (int)k->pid, (int)k->tid);
 		if (!access(p, F_OK)) set_other(k->tid);
+	}
+	if (k->threaded) {                                   /* thread wapas housekeeping (root cgroup) pe */
+		char p[64]; snprintf(p, sizeof p, "/proc/%d/task/%d", (int)k->pid, (int)k->tid);
+		if (!access(p, F_OK)) cg_write(D.cg, "cgroup.threads", k->tid);
 	}
 	k->used = 0;
 	regrow(k->cpu);
@@ -318,7 +344,7 @@ static void do_admit(int ci, char **w, int n)
 	   (process ek hi cgroup zl.rtN mein reh sakta hai, aur DL task ka root domain badalna galat) */
 	double u = (double)rt / per, lim = cls == ZL_CLASS_SOFT ? D.soft_limit : D.limit;
 	int best = -1, irq_block = 0, same = -1;
-	if (D.apply && tid)
+	if (D.apply && tid && !cg_threaded(D.cpus[0]))   /* threaded: ek process ke threads alag CPUs pe chal sakte */
 		for (int i = 0; i < MAX_CONTRACTS; i++) if (D.c[i].used && D.c[i].applied && D.c[i].pid == cl->pid) same = D.c[i].cpu;
 	for (int i = 0; i < D.n_cpus; i++) {
 		if (same >= 0 && D.cpus[i] != same) continue;
@@ -365,13 +391,10 @@ static void do_admit(int ci, char **w, int n)
 	if (D.apply && tid) {
 		char p[256]; snprintf(p, sizeof p, "/proc/%d/task/%d", (int)cl->pid, (int)tid);
 		if (access(p, F_OK)) { deny(cl->fd, "bad", NULL, "thread %d tumhare process %d ka nahi", (int)tid, (int)cl->pid); return; }
-		snprintf(p, sizeof p, "%s/%s%d/cgroup.procs", D.cg, D.prefix, k->cpu);
-		int fd = open(p, O_WRONLY | O_CLOEXEC);
-		char pb[16]; int pl = snprintf(pb, sizeof pb, "%d", (int)cl->pid);
-		int ok = fd >= 0 && write(fd, pb, (size_t)pl) == pl;
-		int er = errno;
-		if (fd >= 0) close(fd);
-		if (!ok) { deny(cl->fd, "kernel", NULL, "cgroup %s%d mein nahi daal paya: %s", D.prefix, k->cpu, strerror(er)); return; }
+		char dir[200]; snprintf(dir, sizeof dir, "%s/%s%d", D.cg, D.prefix, k->cpu);
+		k->threaded = cg_threaded(k->cpu);
+		int er = k->threaded ? cg_write(dir, "cgroup.threads", tid) : cg_write(dir, "cgroup.procs", cl->pid);
+		if (er) { deny(cl->fd, "kernel", NULL, "cgroup %s%d mein nahi daal paya: %s", D.prefix, k->cpu, strerror(-er)); return; }
 		/* SCHED_DEADLINE abhi nahi: kernel thread ke *abhi ke* CPU ka root domain dekhta hai, aur soya hua
 		   thread purane (housekeeping) CPU pe hai = EPERM. Client naye CPU pe aa ke APPLY bhejta hai. */
 		k->pending = 1;

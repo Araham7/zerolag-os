@@ -21,6 +21,7 @@ zl-rtsetup --rt 2-3                 # housekeeping = baaki online CPUs
 zl-rtsetup --rt 6-7 --hk 0-3 --irq 112:6   # phone: audio IRQ 112 RT CPU 6 pe
 zl-rtsetup --rt 2-3 --check         # kuch mat badlo, sirf halat (partition root nahi = FAIL, exit 1)
 zl-rtsetup --rt 2-3 --undo          # partitions hatao
+zl-rtsetup --rt 2-3 --threaded      # RT cgroups threaded: process ka sirf RT thread RT CPU pe (cgroup.threads)
 ```
 
 Options: `--prefix zl.rt` (cgroup naam), `--cg /sys/fs/cgroup`. Exit: 0 sab theek (warn ho sakte hain), 1 koi zaroori kadam fail, 2 galat use.
@@ -38,6 +39,8 @@ QEMU test initramfs isse khud banata hai ([`../../kernel/qemu/build-initramfs.sh
 ## Test (QEMU TCG, 27 Dec)
 
 [`result`](../../kernel/qemu/results/2026-12-27-zl-rtsetup.md): DL partition, noise aur IRQ thread, teeno test zl-rtsetup ke saath dobara, nateeje shell wale jaise. `isolcpus=domain` wali boot line pe partition ke liye `FAIL` aur exit 1.
+
+**`--threaded` (27 Dec):** har `zl.rtN` pehle `cgroup.type = threaded`, phir partition root. Threaded cgroup mein process nahi, thread jaata hai, isliye zl-admitd sirf contract wala thread daalta hai aur process ke baaki threads CPU 0-1 pe rehte hain. QEMU mein dono partitions threaded + root bane ([result](../../kernel/qemu/results/2026-12-27-threaded-rt-cgroups.md)).
 
 ## Aage
 
