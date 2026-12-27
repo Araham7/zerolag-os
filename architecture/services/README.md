@@ -5,7 +5,7 @@ Hardware Tree ke upar baithne wali daemons. Har service zl-init se apne RT contr
 **Andar ke folders:**
 
 - [`admit/`](admit/)
-- [`audio/`](audio/)
+- [`audio/`](audio/): zl-audiod, mic -> speaker 1 ms (bana, 27 Dec)
 - [`camd/`](camd/)
 - [`cap/`](cap/): zl-capd, ijazat ke tokens (bana, 27 Dec)
 - [`fingerprint/`](fingerprint/)

@@ -25,7 +25,7 @@
 #   zl.test=svc                 -> zl-init services ka test (zl.svcdir=/etc/zl/test-services ke saath):
 #                                  halat table, scheduler/CPU check, kill pe restart, overrun ginti
 #   zl.test=ring                -> zl-ring (architecture/ring/) ka test: zl-ring-test (correctness),
-#                                  zl-ring-ctl-test (control socket), zl-ring-crash-test (crash handling), zl-cap-test (zl-capd tokens), zl-hw-test + zl-hwd demo (/hw),
+#                                  zl-ring-ctl-test (control socket), zl-ring-crash-test (crash handling), zl-cap-test (zl-capd tokens), zl-hw-test + zl-hwd demo (/hw), zl-audio-test (mic -> speaker),
 #                                  aur zl-ring-bench (latency, producer/reader RT CPUs pe), idle + load.
 #                                  zl.ringn=N: correctness samples (default 200000)
 #   zl.hkfix=1                  -> partition ke baad unbound kernel threads aur workqueue ko
@@ -261,6 +261,9 @@ if [ "$TEST" = ring ]; then
   taskset -c "$B" chrt -f 80 zl-hw stream /hw/gyro --rate 100 --secs 3 --quiet 2>&1
   zl-hw cat /hw/mic/0 2>&1
   kill $HWDPID; wait $HWDPID 2>/dev/null; echo "(zl-hwd band, exit $?)"
+  echo; echo "===== [1g/3] zl-audio-test: zl-audiod mic -> speaker; zl-hwd mic CPU $A, zl-audiod CPU $B, FIFO 80 ====="
+  zl-audio-test "$B" 80 2 "$A" emu 2>/dev/null; echo "(exit $?, prefill 2)"
+  zl-audio-test "$B" 80 4 "$A" emu 2>/dev/null; echo "(exit $?, prefill 4)"
   ring_bench() {
     for m in spin hybrid futex; do zl-ring-bench -m $m -r 1000 -n $((DUR * 1000)) -p "$A" -c "$B" -f 80; done
   }
