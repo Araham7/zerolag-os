@@ -12,6 +12,8 @@ zl-kernel mainline Linux ka fork hai (alag repo [`Araham7/zl-kernel`](https://gi
 - [`rtpm/`](rtpm/)
 - [`tracepoints/`](tracepoints/)
 
+**Abhi tak (2026-12-27):** `zl/7.3.y` = 7.3.11 + chune hue upstream fixes; QEMU mein PREEMPT_RT boot, cyclictest, aur RT cores (CPU 2-3) alag karke osnoise/timerlat test ho gaya ([result](qemu/results/2026-12-27-rt-cores-noise.md)). Baaki: asli hardware pe number, `rtpm/`, `patches/` mein series ki copy, board config.
+
 Pura design: [`docs/architecture.md`](../../docs/architecture.md), section "Layer 1: zl-kernel".
 
 Wapas: [architecture/](../README.md)

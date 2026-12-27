@@ -172,6 +172,8 @@ isolcpus=managed_irq,domain,6-7 nohz_full=6-7 rcu_nocbs=6-7 irqaffinity=0-3
 - `rtla osnoise` se RT cores pe bacha hua noise.
 - Target number abhi guess hai: SDM845 pe max latency 100 µs se neeche aaye to achha start hai. Asli number naap ke hi pata chalega.
 
+**Abhi tak (2026-12-27):** laptop pe QEMU mein ye sab chal gaya: `zl/7.3.y` (7.3.11 + backports) PREEMPT_RT ke saath boot, cyclictest, aur 4 vCPU mein CPU 2-3 alag karke osnoise/timerlat test (`ZL_ISOL=2-3`, `zl.test=noise`). Isolated CPUs pe scheduler tick band hua: 30 s mein IRQ ~29,000 se 2-6, doosre threads 182-951 se 2-4. Initramfs mein `rtla` nahi hai, isliye test seedha `/sys/kernel/tracing` se osnoise/timerlat chalata hai. Latency ke asli number abhi baaki hain (TCG emulator ke number kaam ke nahi). Details: [`architecture/kernel/qemu/`](../architecture/kernel/qemu/README.md), [result](../architecture/kernel/qemu/results/2026-12-27-rt-cores-noise.md).
+
 ## Layer 2: Board package aur drivers
 
 Board package hi ZeroLag ko “har phone pe chalne wala” banata hai: kernel aur upar ka OS same rehta hai, sirf ye package phone ke hisaab se badalta hai. Ek board package mein teen cheezein hoti hain: Device Tree, firmware blobs, aur `hwmap.toml`.
@@ -841,7 +843,7 @@ flowchart TB
 
 1. **Phase 0 (laptop):** `libzlring` aur uske tests; `zl-init` ko `qemu-system-aarch64 -M virt` pe ek RT kernel ke saath boot karo; `zl-hwd` ka `sim` backend aur `zlhw` CLI. Isme phone ki zaroorat bilkul nahi.
 2. **Phase 1 (phone bring-up):** phone lo aur bootloader unlock karo. postmarketOS ka kernel config aur DTS ek reference ki tarah padho (copy nahi, samajhne ke liye). `fastboot boot` se mainline kernel + initramfs, USB `ttyGS0` console.
-3. **Phase 2 (RT kernel):** `zl/7.3.y` branch, config fragments, command line, `zl-rtpm`. cyclictest aur rtla se numbers.
+3. **Phase 2 (RT kernel):** `zl/7.3.y` branch, config fragments, command line, `zl-rtpm`. cyclictest aur rtla se numbers. (QEMU mein pehle se ho gaya: branch, `zl-base.config`, RT cores ki command line, osnoise/timerlat test. Phone pe numbers aur `zl-rtpm` baaki.)
 4. **Phase 3 (rootfs + init):** Buildroot external tree, rootfs userdata pe, zl-init PID 1. U-Boot wala Option B yahin lagao.
 5. **Phase 4 (drivers + /hw):** order: GPIO, touch, panel (`modetest`), sensors, audio. Har driver ke baad `hwmap.toml` mein entry aur `zlhw stream` test.
 6. **Phase 5 (display):** compositor ka chhota version, touch dot demo, frame timestamps, photodiode + ESP32 rig.

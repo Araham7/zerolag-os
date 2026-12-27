@@ -4,7 +4,7 @@ ZeroLag OS ek Linux-kernel based real-time OS hai mobile phones ke liye. Iska us
 
 Kernel mainline Linux ka fork rahega (PREEMPT_RT on), aur uske upar ka har hissa (init, hardware layer, IPC, display server, app model, security) scratch se likha jaayega.
 
-> Status: architecture aur plan stage. Abhi koi code nahi hai.
+> Status: Phase 0 chal raha hai. Kernel ka QEMU wala hissa ban gaya (neeche "Ab tak kya hua"); userspace (zl-ring, zl-init, zl-hwd) abhi shuru nahi hua.
 
 ## Design rules
 
@@ -48,6 +48,19 @@ flowchart LR
 ```
 
 Har phase ke aakhir mein ek gate hai, jo pass hue bina aage nahi badhna. Phase 0 mein phone ki zaroorat nahi.
+
+## Ab tak kya hua (2026-12-27)
+
+| Kaam | Halat | Kahan |
+|---|---|---|
+| zl-kernel `zl/7.3.y`: Linux 7.3.11 + chune hue upstream fixes (authors wahi) | ho gaya | [`Araham7/zl-kernel`](https://github.com/Araham7/zl-kernel) |
+| arm64 PREEMPT_RT build + QEMU boot + cyclictest | ho gaya (QEMU TCG) | [`architecture/kernel/qemu/`](architecture/kernel/qemu/README.md) |
+| RT cores alag (`isolcpus`, `nohz_full`, `rcu_nocbs`) + osnoise/timerlat test | ho gaya (QEMU TCG): CPU 2-3 pe 30 s mein IRQ ~29,000 se 2-6 | [result](architecture/kernel/qemu/results/2026-12-27-rt-cores-noise.md) |
+| Asli latency number (arm64 KVM ya phone) | baaki | |
+| `zl-rtpm`, power policy, SCHED_DEADLINE | baaki | |
+| zl-ring, zl-init, zl-hwd sim | design ho gaya, code baaki | [`docs/architecture.md`](docs/architecture.md) |
+
+QEMU TCG ke latency number emulator ke hain, kernel ke nahi: TCG se sirf ye pakka hota hai ki config aur boot line sahi kaam karti hai.
 
 ## Docs
 
