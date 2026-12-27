@@ -13,7 +13,7 @@ sequenceDiagram
     end
     Note over S: kaam atak gaya, alive band
     I->>S: watchdog_ms poora: SIGKILL
-    Note over I: WATCHDOG ginti +1, restart niyam (on-failure / always)
+    Note over I: WATCHDOG_KILLS ginti +1, restart niyam (on-failure / always)
 ```
 
 Service ki taraf: [`zl_service.h`](../../../init/zl-init/zl_service.h) ka `zl_service_alive()`. Ye ek non-blocking `write` hai, to RT/DL thread se bhi bula sakte ho, aur zl-init atka ho tab bhi service nahi rukti.
@@ -28,12 +28,12 @@ Service ki taraf: [`zl_service.h`](../../../init/zl-init/zl_service.h) ka `zl_se
 
 | Service | Setting | Kya hua |
 |---|---|---|
-| `test-wdokd` | har 100 ms alive, watchdog 500 ms | poore test (~20 s) chalti rahi, WATCHDOG 0 |
-| `test-hangd` | 1.5 s baad jaan bujh ke atakti hai, watchdog 500 ms, `on-failure`, max 1 restart | 9.53 s pe watchdog ne band ki, 9.67 s pe dobara chali, 11.62 s pe phir atki aur band, "1 restart ho chuke, ab band". Halat `failed`, RESTARTS 1, WATCHDOG 2 |
-| `test-audiod` | DL 2000/10000 us CPU 3, har period alive, watchdog 1000 ms | `kill -9` aur `zl-ctl restart` ke baad bhi chalti rahi, WATCHDOG 0, policy 6 (DEADLINE) |
+| `test-alived` | har 100 ms alive, watchdog 500 ms | poore test (~20 s) chalti rahi, WATCHDOG_KILLS 0 |
+| `test-hangd` | 1.5 s baad jaan bujh ke atakti hai, watchdog 500 ms, `on-failure`, max 1 restart | 9.53 s pe watchdog ne band ki, 9.67 s pe dobara chali, 11.62 s pe phir atki aur band, "1 restart ho chuke, ab band". Halat `failed`, RESTARTS 1, WATCHDOG_KILLS 2 |
+| `test-audiod` | DL 2000/10000 us CPU 3, har period alive, watchdog 1000 ms | `kill -9` aur `zl-ctl restart` ke baad bhi chalti rahi, WATCHDOG_KILLS 0, policy 6 (DEADLINE) |
 | kernel | | WARN/BUG 0, power off saaf |
 
-Status table mein naya aakhri column `WATCHDOG` (kitni baar watchdog ne band kiya). `zl-ctl status` mein bhi dikhta hai.
+Status table mein naya aakhri column `WATCHDOG_KILLS` (kitni baar watchdog ne band kiya). `zl-ctl status` mein bhi dikhta hai.
 
 ## Seekh
 

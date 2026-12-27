@@ -1,7 +1,7 @@
 # watchdog: 1.5 s baad jaan bujh ke atak jaati hai (process zinda, kaam band).
 # zl-init 500 ms baad band kare, ek baar restart, phir dobara atke to band hi rahe.
 name = "test-hangd"
-exec = "/usr/bin/zl-dltest wd 100 1500"
+exec = "/usr/bin/zl-dltest watchdog 100 1500"
 
 [health]
 restart = "on-failure"

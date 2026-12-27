@@ -205,9 +205,9 @@ struct svc {
 	int state, restarts, overruns, last_exit, err;
 	int after_ready, ready_ms, mlock, max_mb, readyfd, vmlck_kb;
 	int stopping, start_after_stop;     // zl-ctl stop / restart
-	int wd_ms, wdfd, wd_fired, wd_kills; // watchdog
+	int watchdog_ms, watchdog_fd, watchdog_fired, watchdog_kills; // watchdog
 	pid_t pid;
-	double started, ready_deadline, wd_deadline;
+	double started, ready_deadline, watchdog_deadline;
 };
 static struct svc svcs[MAXSVC];
 static int nsvc;
@@ -243,7 +243,7 @@ static int load_manifest(const char *dir, const char *fname, struct svc *sv)
 	memset(sv, 0, sizeof(*sv));
 	snprintf(sv->file, sizeof(sv->file), "%.60s", fname);
 	strcpy(sv->class_, "normal"); strcpy(sv->policy, "other"); strcpy(sv->restart, "on-failure"); strcpy(sv->overrun, "throttle");
-	sv->cpu = -1; sv->max_restarts = 3; sv->prio = 50; sv->ready_ms = 3000; sv->readyfd = -1; sv->wdfd = -1;
+	sv->cpu = -1; sv->max_restarts = 3; sv->prio = 50; sv->ready_ms = 3000; sv->readyfd = -1; sv->watchdog_fd = -1;
 	int lineno = 0, bad = 0;
 	while (fgets(line, sizeof(line), f)) {
 		lineno++;
@@ -284,7 +284,7 @@ static int load_manifest(const char *dir, const char *fname, struct svc *sv)
 		else if (!strcmp(sect, "memory") && !strcmp(k, "max_mb")) sv->max_mb = atoi(v);
 		else if (!strcmp(sect, "health") && !strcmp(k, "restart")) unquote(sv->restart, sizeof(sv->restart), v);
 		else if (!strcmp(sect, "health") && !strcmp(k, "max_restarts")) sv->max_restarts = atoi(v);
-		else if (!strcmp(sect, "health") && !strcmp(k, "watchdog_ms")) sv->wd_ms = atoi(v);
+		else if (!strcmp(sect, "health") && !strcmp(k, "watchdog_ms")) sv->watchdog_ms = atoi(v);
 	}
 	fclose(f);
 	if (!sv->name[0] || !sv->exec[0]) { LOG("%s: name ya exec nahi, service chhodi", fname); return -1; }
@@ -297,7 +297,7 @@ static int load_manifest(const char *dir, const char *fname, struct svc *sv)
 
 static void print_status(FILE *f)
 {
-	fprintf(f, "%-18s %-8s %6s %4s %-9s %-16s %8s %8s %5s %8s %8s\n", "SERVICE", "STATE", "PID", "CPU", "POLICY", "BUDGET(us)", "RESTARTS", "OVERRUNS", "EXIT", "MLOCK_KB", "WATCHDOG");
+	fprintf(f, "%-18s %-8s %6s %4s %-9s %-16s %8s %8s %5s %8s %14s\n", "SERVICE", "STATE", "PID", "CPU", "POLICY", "BUDGET(us)", "RESTARTS", "OVERRUNS", "EXIT", "MLOCK_KB", "WATCHDOG_KILLS");
 	for (int i = 0; i < nsvc; i++) {
 		struct svc *v = &svcs[i];
 		char b[32] = "-";
@@ -305,9 +305,9 @@ static void print_status(FILE *f)
 		else if (!strcmp(v->policy, "fifo")) snprintf(b, sizeof(b), "prio %d", v->prio);
 		char cpu[16] = "-";
 		if (v->cpu >= 0) snprintf(cpu, sizeof(cpu), "%d", v->cpu);
-		fprintf(f, "%-18s %-8s %6d %4s %-9s %-16s %8d %8d %5d %8d %8d\n", v->name, sname[v->state],
+		fprintf(f, "%-18s %-8s %6d %4s %-9s %-16s %8d %8d %5d %8d %14d\n", v->name, sname[v->state],
 		        (v->state == S_RUN || v->state == S_START) ? v->pid : 0, cpu, v->policy, b, v->restarts,
-		        v->overruns, v->last_exit, v->vmlck_kb, v->wd_kills);
+		        v->overruns, v->last_exit, v->vmlck_kb, v->watchdog_kills);
 	}
 }
 
@@ -370,13 +370,13 @@ static void svc_child(struct svc *v, int errfd, int readyw, int wdw)
 		setrlimit(RLIMIT_MEMLOCK, &rl);
 		setenv("ZL_MEMORY_LOCK", "1", 1);
 	}
-	if (!e && v->wd_ms > 0) {
+	if (!e && v->watchdog_ms > 0) {
 		// watchdog pipe (non-blocking): service zl_service_alive() se ek byte likhti hai
 		int fd = fcntl(wdw, F_DUPFD, 10);
 		if (fd < 0) { e = errno; stage = "watchdog-fd"; }
 		else {
 			char b[16]; snprintf(b, sizeof(b), "%d", fd); setenv("ZL_WATCHDOG_FD", b, 1);
-			snprintf(b, sizeof(b), "%d", v->wd_ms); setenv("ZL_WATCHDOG_MS", b, 1);
+			snprintf(b, sizeof(b), "%d", v->watchdog_ms); setenv("ZL_WATCHDOG_MS", b, 1);
 		}
 	}
 	if (!e && v->after_ready) {
@@ -409,7 +409,7 @@ static void svc_start(struct svc *v)
 {
 	int pfd[2], rfd[2] = { -1, -1 }, wfd[2] = { -1, -1 };
 	if (pipe2(pfd, O_CLOEXEC) || (v->after_ready && pipe2(rfd, O_CLOEXEC)) ||
-	    (v->wd_ms > 0 && pipe2(wfd, O_CLOEXEC | O_NONBLOCK))) {
+	    (v->watchdog_ms > 0 && pipe2(wfd, O_CLOEXEC | O_NONBLOCK))) {
 		LOG("%s: pipe: %s", v->name, strerror(errno)); v->state = S_FAILED; return;
 	}
 	pid_t p = fork();
@@ -441,7 +441,7 @@ static void svc_start(struct svc *v)
 		return;
 	}
 	v->pid = p; v->started = uptime(); v->vmlck_kb = 0;
-	v->wdfd = wfd[0]; v->wd_fired = 0; v->wd_deadline = v->started + v->wd_ms / 1000.0;
+	v->watchdog_fd = wfd[0]; v->watchdog_fired = 0; v->watchdog_deadline = v->started + v->watchdog_ms / 1000.0;
 	if (v->after_ready) {
 		v->state = S_START; v->readyfd = rfd[0]; v->ready_deadline = v->started + v->ready_ms / 1000.0;
 		LOG("%s: chali, pid %d, ready ka intezaar (%d ms tak), tab tak normal scheduler", v->name, p, v->ready_ms);
@@ -506,7 +506,7 @@ static int svc_exited(pid_t p, int st)
 		struct svc *v = &svcs[i];
 		if ((v->state != S_RUN && v->state != S_START) || v->pid != p) continue;
 		if (v->readyfd >= 0) { close(v->readyfd); v->readyfd = -1; }
-		if (v->wdfd >= 0) { close(v->wdfd); v->wdfd = -1; }
+		if (v->watchdog_fd >= 0) { close(v->watchdog_fd); v->watchdog_fd = -1; }
 		if (v->stopping) {                  // zl-ctl stop / restart: restart niyam nahi lagta
 			v->stopping = 0; v->state = S_STOPPED;
 			v->last_exit = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
@@ -522,7 +522,7 @@ static int svc_exited(pid_t p, int st)
 			v->last_exit = 128 + WTERMSIG(st);
 			if (WTERMSIG(st) == SIGXCPU) { v->overruns++;
 				LOG("%s: deadline budget se zyada maanga (SIGXCPU), overrun #%d", v->name, v->overruns); }
-			else if (v->wd_fired) LOG("%s: watchdog ne band ki (signal %d)", v->name, WTERMSIG(st));
+			else if (v->watchdog_fired) LOG("%s: watchdog ne band ki (signal %d)", v->name, WTERMSIG(st));
 			else LOG("%s: signal %d se band", v->name, WTERMSIG(st));
 		}
 		v->state = fail ? S_FAILED : S_DONE;
@@ -573,7 +573,7 @@ static void svc_ready(struct svc *v)
 		return;
 	}
 	v->state = S_RUN;
-	v->wd_deadline = uptime() + v->wd_ms / 1000.0;   // watchdog ready ke baad se ginta hai
+	v->watchdog_deadline = uptime() + v->watchdog_ms / 1000.0;   // watchdog ready ke baad se ginta hai
 	v->vmlck_kb = vmlck_kb(v->pid);
 	LOG("%s: ready %.0f ms mein, thread %d pe %s budget laga%s", v->name, ms, tid, v->policy,
 	    v->mlock ? (v->vmlck_kb > 0 ? ", memory lock ok" : ", memory lock NAHI hua") : "");
@@ -592,10 +592,10 @@ static int svc_poll_setup(struct pollfd *pf, int max, int *idx, int *timeout_ms)
 			pf[n].fd = v->readyfd; pf[n].events = POLLIN; pf[n].revents = 0; idx[n++] = i;
 			if (next < 0 || v->ready_deadline < next) next = v->ready_deadline;
 		}
-		if ((v->state == S_START || v->state == S_RUN) && v->wdfd >= 0) {
-			pf[n].fd = v->wdfd; pf[n].events = POLLIN; pf[n].revents = 0; idx[n++] = MAXSVC + i;
+		if ((v->state == S_START || v->state == S_RUN) && v->watchdog_fd >= 0) {
+			pf[n].fd = v->watchdog_fd; pf[n].events = POLLIN; pf[n].revents = 0; idx[n++] = MAXSVC + i;
 		}
-		if (v->state == S_RUN && v->wd_ms > 0 && !v->wd_fired && (next < 0 || v->wd_deadline < next)) next = v->wd_deadline;
+		if (v->state == S_RUN && v->watchdog_ms > 0 && !v->watchdog_fired && (next < 0 || v->watchdog_deadline < next)) next = v->watchdog_deadline;
 	}
 	*timeout_ms = next < 0 ? -1 : (next <= now ? 0 : (int)((next - now) * 1000) + 1);
 	return n;
@@ -606,9 +606,9 @@ static void svc_alive(struct svc *v)
 {
 	char b[64];
 	ssize_t n, got = 0;
-	while ((n = read(v->wdfd, b, sizeof(b))) > 0) got += n;
-	if (n == 0) { close(v->wdfd); v->wdfd = -1; }   // service ne fd band kiya: aage khabar nahi aayegi
-	if (got > 0 && v->state == S_RUN) v->wd_deadline = uptime() + v->wd_ms / 1000.0;
+	while ((n = read(v->watchdog_fd, b, sizeof(b))) > 0) got += n;
+	if (n == 0) { close(v->watchdog_fd); v->watchdog_fd = -1; }   // service ne fd band kiya: aage khabar nahi aayegi
+	if (got > 0 && v->state == S_RUN) v->watchdog_deadline = uptime() + v->watchdog_ms / 1000.0;
 }
 
 static void svc_check_timeouts(void)
@@ -616,9 +616,9 @@ static void svc_check_timeouts(void)
 	double now = uptime();
 	for (int i = 0; i < nsvc; i++) {
 		struct svc *v = &svcs[i];
-		if (v->state == S_RUN && v->wd_ms > 0 && !v->wd_fired && now >= v->wd_deadline) {
-			v->wd_fired = 1; v->wd_kills++;
-			LOG("%s: watchdog: %d ms se \"zinda hoon\" nahi aaya, service atki hai: band (restart niyam lagega)", v->name, v->wd_ms);
+		if (v->state == S_RUN && v->watchdog_ms > 0 && !v->watchdog_fired && now >= v->watchdog_deadline) {
+			v->watchdog_fired = 1; v->watchdog_kills++;
+			LOG("%s: watchdog: %d ms se \"zinda hoon\" nahi aaya, service atki hai: band (restart niyam lagega)", v->name, v->watchdog_ms);
 			kill(v->pid, SIGKILL);
 			write_status();
 			continue;
@@ -738,7 +738,7 @@ int main(void)
 			if (pf[1].revents & POLLIN) ctl_handle(cfd);
 			for (int i = 0; i < np; i++) {
 				if (!pf[i + 2].revents) continue;
-				if (idx[i] >= MAXSVC) { if (svcs[idx[i] - MAXSVC].wdfd == pf[i + 2].fd) svc_alive(&svcs[idx[i] - MAXSVC]); }
+				if (idx[i] >= MAXSVC) { if (svcs[idx[i] - MAXSVC].watchdog_fd == pf[i + 2].fd) svc_alive(&svcs[idx[i] - MAXSVC]); }
 				else if (svcs[idx[i]].readyfd == pf[i + 2].fd) svc_ready(&svcs[idx[i]]);
 			}
 			svc_check_timeouts();

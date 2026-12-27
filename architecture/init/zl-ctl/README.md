@@ -4,7 +4,7 @@
 
 | Command | Kaam |
 |---|---|
-| `zl-ctl status` | har service: STATE, PID, CPU, POLICY, BUDGET, RESTARTS, OVERRUNS, EXIT, MLOCK_KB, WATCHDOG |
+| `zl-ctl status` | har service: STATE, PID, CPU, POLICY, BUDGET, RESTARTS, OVERRUNS, EXIT, MLOCK_KB, WATCHDOG_KILLS |
 | `zl-ctl start NAME` | band service chalao (DL ho to kernel mana kar sakta hai: `ERR`) |
 | `zl-ctl stop NAME` | SIGTERM, service `stopped`, restart niyam nahi lagta |
 | `zl-ctl restart NAME` | band karke dobara chalao, restart ginti nahi badhti |

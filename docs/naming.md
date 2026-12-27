@@ -76,6 +76,9 @@ Niyam banne ke baad purane naam is tarah badle (docs, folders, config comment; k
 | `zl-cap` | `zl-capd` | 2 |
 | `zl-link` | `zl-linkd` | 2 |
 | `zl-rtpm` (folder `kernel/rtpm/`) | `zl-rt-power` (`kernel/rt-power/`), config `CONFIG_ZL_RT_POWER` | naam padh ke samajh aaye |
+| zl-init ke andar `wd_ms`, `wdfd`, `wd_kills` ... | `watchdog_ms`, `watchdog_fd`, `watchdog_kills` ... | naam padh ke samajh aaye (Araham ne poocha, 27 Dec) |
+| status column `WATCHDOG` | `WATCHDOG_KILLS` (ginti kitni baar band kiya) | naam padh ke samajh aaye |
+| `zl-dltest wd`, test service `test-wdokd` | `zl-dltest watchdog`, `test-alived` | naam padh ke samajh aaye |
 
 Jo pehle se sahi the: `zl-init`, `zl-rtsetup`, `zl-dltest`, `zl-hwd`, `zl-sensord`, `zl-camd`, `zl-ring`, `zl-kernel`, `zl/7.3.y`, `zl-base.config`, `zl.*` boot options, `ZL_*` script settings, `zl_ring_*` functions.
 

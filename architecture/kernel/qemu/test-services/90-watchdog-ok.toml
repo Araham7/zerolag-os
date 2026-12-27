@@ -1,6 +1,6 @@
 # watchdog: har 100 ms "zinda hoon", watchdog 500 ms: kabhi band nahi honi chahiye
-name = "test-wdokd"
-exec = "/usr/bin/zl-dltest wd 100 0"
+name = "test-alived"
+exec = "/usr/bin/zl-dltest watchdog 100 0"
 
 [health]
 restart = "always"
