@@ -5,6 +5,7 @@
  *   zl-trace export DIR -o trace.json                   DIR ki .ztr files + DIR/kernel.txt -> Chrome Trace Event JSON
  *                                                       (ui.perfetto.dev ya chrome://tracing mein kholo)
  *   zl-trace stats DIR                                  har BEGIN/END naam: count, p50/p99/max; instants; counters;
+ *                                                       har zl-ring ka push -> pop latency (processes ke paar);
  *                                                       chhoote events; kernel: har CPU switches aur IRQs
  * Userspace events: process ko ZL_TRACE_DIR=DIR ke saath chalao (libzl-trace).
  */
@@ -102,6 +103,10 @@ static int cmp_u64(const void *a, const void *b) { uint64_t x = *(const uint64_t
 static int cmp_ev(const void *a, const void *b) { const struct uev *x = a, *y = b; return x->ts < y->ts ? -1 : x->ts > y->ts; }
 static void jstr(FILE *o, const char *s) { fputc('"', o); for (; *s; s++) { if (*s == '"' || *s == '\\') fputc('\\', o); if ((unsigned char)*s >= 0x20) fputc(*s, o); } fputc('"', o); }
 
+/* ring flow id: naam + seq (push aur pop alag processes mein, dono ke paas yahi do cheezein) */
+static uint64_t fnv(const char *s) { uint64_t h = 1469598103934665603ull; for (; *s; s++) { h ^= (unsigned char)*s; h *= 1099511628211ull; } return h; }
+static uint64_t flow_id(const char *name, int64_t seq) { return fnv(name) ^ ((uint64_t)(uint32_t)seq * 0x9E3779B97F4A7C15ull); }
+
 static int cmd_export(const char *dir, const char *outp)
 {
 	load_dir(dir);
@@ -117,6 +122,17 @@ static int cmd_export(const char *dir, const char *outp)
 	qsort(E, nE, sizeof *E, cmp_ev);
 	for (size_t i = 0; i < nE; i++) {
 		const struct uev *e = &E[i]; SEP();
+		if (e->type == ZL_TR_RING_PUSH || e->type == ZL_TR_RING_POP) {      /* chhota slice + teer (flow) */
+			const char *rn = ename(e), *bare = !strncmp(rn, "ring ", 5) ? rn + 5 : rn;
+			int push = e->type == ZL_TR_RING_PUSH;
+			fprintf(o, "{\"ph\":\"X\",\"pid\":%u,\"tid\":%u,\"ts\":%.3f,\"dur\":1,\"cat\":\"zl-ring\",\"name\":\"%s ", e->pid, e->tid, e->ts / 1e3, push ? "push" : "pop");
+			for (const char *c = bare; *c; c++) if (*c != '"' && *c != '\\' && (unsigned char)*c >= 0x20) fputc(*c, o);
+			fprintf(o, "\",\"args\":{\"seq\":%lld}}", (long long)e->v);
+			SEP(); fprintf(o, "{\"ph\":\"%s\",%s\"pid\":%u,\"tid\":%u,\"ts\":%.3f,\"cat\":\"zl-ring\",\"id\":\"%016llx\",\"name\":", push ? "s" : "f",
+			               push ? "" : "\"bp\":\"e\",", e->pid, e->tid, e->ts / 1e3 + (push ? 0.0 : 0.0005), (unsigned long long)flow_id(rn, e->v));
+			jstr(o, bare); fputc('}', o);
+			continue;
+		}
 		const char *ph = e->type == ZL_TR_BEGIN ? "B" : e->type == ZL_TR_END ? "E" : e->type == ZL_TR_INSTANT ? "i" : "C";
 		fprintf(o, "{\"ph\":\"%s\",\"pid\":%u,\"tid\":%u,\"ts\":%.3f,\"name\":", ph, e->pid, e->tid, e->ts / 1e3); jstr(o, ename(e));
 		if (e->type == ZL_TR_INSTANT) fputs(",\"s\":\"t\"", o);
@@ -150,6 +166,9 @@ static int cmd_export(const char *dir, const char *outp)
 	return 0;
 }
 
+struct pk { uint64_t key, ts; const char *name; };
+static int cmp_pk(const void *a, const void *b) { uint64_t x = ((const struct pk *)a)->key, y = ((const struct pk *)b)->key; return x < y ? -1 : x > y; }
+
 static int cmd_stats(const char *dir)
 {
 	load_dir(dir);
@@ -166,6 +185,7 @@ static int cmd_stats(const char *dir)
 			if (e->type == ZL_TR_BEGIN && no < 64) { open_ts[no] = e->ts; open_tid[no] = e->tid; no++; }
 			else if (e->type == ZL_TR_END) { for (int k = no - 1; k >= 0; k--) if (open_tid[k] == e->tid) { dur[nd++] = e->ts - open_ts[k]; open_ts[k] = open_ts[no - 1]; open_tid[k] = open_tid[no - 1]; no--; break; } }
 			else if (e->type == ZL_TR_INSTANT) ni++;
+			else if (e->type == ZL_TR_RING_PUSH || e->type == ZL_TR_RING_POP) continue;   /* neeche alag */
 			else { if (!nc || e->v < cmin) cmin = e->v; if (!nc || e->v > cmax) cmax = e->v; clast = e->v; nc++; }
 		}
 		const char *nm = F[fi].names[id] ? F[fi].names[id] : "?";
@@ -174,6 +194,38 @@ static int cmd_stats(const char *dir)
 		if (nc) printf("%-14s %-16s %8zu  (counter: min %lld, max %lld, aakhri %lld)\n", F[fi].comm, nm, nc, (long long)cmin, (long long)cmax, (long long)clast);
 	}
 	free(dur);
+	/* zl-ring: har push ka (naam, seq) -> ts; har pop ko usse milao (kisi bhi process mein) */
+	struct pk *P = malloc(nE * sizeof *P + 8);
+	size_t np = 0;
+	for (size_t i = 0; i < nE; i++) if (E[i].type == ZL_TR_RING_PUSH) P[np++] = (struct pk){ flow_id(ename(&E[i]), E[i].v), E[i].ts, ename(&E[i]) };
+	qsort(P, np, sizeof *P, cmp_pk);
+	const char *rn[64]; size_t rpush[64] = { 0 }, rpop[64] = { 0 }, rmiss[64] = { 0 }, rlatn[64] = { 0 }; uint64_t *rlat[64]; int nr = 0;
+	for (size_t i = 0; i < np; i++) {
+		int r = -1; for (int k = 0; k < nr; k++) if (!strcmp(rn[k], P[i].name)) r = k;
+		if (r < 0 && nr < 64) { r = nr++; rn[r] = P[i].name; rlat[r] = malloc(nE * sizeof(uint64_t) + 8); }
+		if (r >= 0) rpush[r]++;
+	}
+	for (size_t i = 0; i < nE; i++) {
+		if (E[i].type != ZL_TR_RING_POP) continue;
+		const char *nm = ename(&E[i]); uint64_t key = flow_id(nm, E[i].v);
+		int r = -1; for (int k = 0; k < nr; k++) if (!strcmp(rn[k], nm)) r = k;
+		if (r < 0) continue;                         /* push trace mein nahi (jaise doosre process ka trace band) */
+		rpop[r]++;
+		size_t lo = 0, hi = np;                      /* sabse naya push jo pop se pehle tha */
+		while (lo < hi) { size_t m = (lo + hi) / 2; if (P[m].key < key) lo = m + 1; else hi = m; }
+		uint64_t best = 0; int found = 0;
+		for (size_t m = lo; m < np && P[m].key == key; m++) if (P[m].ts <= E[i].ts && (!found || P[m].ts > best)) { best = P[m].ts; found = 1; }
+		if (found) rlat[r][rlatn[r]++] = E[i].ts - best; else rmiss[r]++;
+	}
+	if (nr) printf("%-30s %8s %8s %10s %10s %10s\n", "RING (push -> pop)", "PUSH", "POP", "P50_US", "P99_US", "MAX_US");
+	for (int r = 0; r < nr; r++) {
+		size_t n = rlatn[r];
+		if (n) qsort(rlat[r], n, 8, cmp_u64);
+		printf("%-30s %8zu %8zu %10.1f %10.1f %10.1f%s\n", rn[r] + (strncmp(rn[r], "ring ", 5) ? 0 : 5), rpush[r], rpop[r],
+		       n ? rlat[r][n / 2] / 1e3 : 0, n ? rlat[r][n * 99 / 100] / 1e3 : 0, n ? rlat[r][n - 1] / 1e3 : 0, rpop[r] ? "" : "  (pop nahi mila: kisi ne nahi padha, ya padhne wale ka trace band)");
+		free(rlat[r]);
+	}
+	free(P);
 	for (int fi = 0; fi < nF; fi++) if (F[fi].dropped) printf("!! %s[%u]: %llu events chhoote (ring bhara)\n", F[fi].comm, F[fi].pid, (unsigned long long)F[fi].dropped);
 	if (nK) {
 		int sw[64] = { 0 }, irq[64] = { 0 }, maxc = 0;

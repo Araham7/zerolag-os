@@ -20,6 +20,9 @@ flowchart LR
 
 **Ek ghadi:** userspace ka `ts` `CLOCK_MONOTONIC` hai, aur `zl-trace record` kernel ka `trace_clock` `mono` karta hai, isliye dono bina jode ek line pe aate hain (QEMU test 7 ye jaanchta hai).
 
+
+**zl-ring events (27 Dec):** tracing chalu ho to har zl-ring push aur pop bhi event banta hai (libzl-ring ka hook, band ho to ek pointer check). `zl-trace stats` mein har ring ki line: `RING (push -> pop) PUSH POP P50_US P99_US MAX_US`, processes ke paar (ring ke naam + seq se milaya). Export mein har sample ka push se pop tak teer. `ZL_RING_NO_TRACE` wale rings (zl-trace, zl-log ke apne) nahi aate; `ZL_TRACE_NO_RINGS=1` se sab ring events band. [result](../../kernel/qemu/results/2026-12-27-zl-ring-trace.md)
+
 ## Use
 
 ```c
@@ -67,9 +70,12 @@ JSON mein: har process ka apna group, har thread ki apni line; kernel "kernel (C
 5. speed: chalu / band ek event ka samay
 6. `kernel.txt` padhna: switch, irq, wakeup; CPU 2 pe 300 us ka slice
 7. (root + tracefs, QEMU) kernel record ke saath user events: dono ka samay overlap karta hai, kernel ne unhi threads ke switches dekhe
+8. zl-ring: ek thread push, ek pop, 500 samples: 500 push + 500 pop events, saare seq mile, `NO_TRACE` ring aur zl-trace ke apne rings ke 0 events, export mein 500 teer, stats mein push -> pop latency
+
+`make asan`: AddressSanitizer + UBSan.
 
 Natije: [`../../kernel/qemu/results/2026-12-27-zl-trace.md`](../../kernel/qemu/results/2026-12-27-zl-trace.md).
 
-**Aage:** zl-ring push/pop events (library ke andar, compile-time switch), zl-compositor ke frame/flip events (touch-to-photon), binary ftrace (`trace_pipe_raw`) taaki bade trace sasti padhe, zl-ctl latency ke saath jodna.
+**Aage:** zl-hw aur zl-play mein bhi libzl-trace (har reader dikhe), zl-compositor ke frame/flip events (touch-to-photon), binary ftrace (`trace_pipe_raw`) taaki bade trace sasti padhe, zl-ctl latency ke saath jodna.
 
 Wapas: [architecture/](../../README.md)

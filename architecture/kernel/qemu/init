@@ -307,7 +307,7 @@ if [ "$TEST" = ring ]; then
   wait $Q5; sleep 2.5
   echo "-- zl-audiod halat (5 s):"; grep -E '^(played|xruns|latency_us|wake_us|mixed|apps_total)' /run/zl/audio
   kill $Q4 $Q3 $Q2 $Q1 2>/dev/null; wait $Q4 $Q3 $Q2 $Q1 2>/dev/null
-  zl-trace stats /tmp/tr2 | grep -E 'PROCESS|sample|period|xrun'
+  zl-trace stats /tmp/tr2 | grep -E 'PROCESS|sample|period|xrun|RING|/hw/|/audio|zl-play'
   echo; echo "===== [1m/3] recording replay: zl-hw record se gyro/accel 4 s record, phir zl-hwd replay pe zl-sensord ====="
   rm -rf /tmp/rp; mkdir -p /tmp/rp
   zl-hwd --no-mlock 2>/dev/null & Q6=$!; sleep 1

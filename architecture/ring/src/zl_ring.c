@@ -38,6 +38,8 @@ static size_t zl__ring_size(uint32_t slot_size, uint32_t count)
 	return page_round((size_t)ZL_RING_HDR_SIZE + (size_t)slot_size * count);
 }
 
+zl_ring_trace_fn_t zl_ring_trace_fn;
+
 int zl_ring_create(const struct zl_ring_params *p, struct zl_ring **out)
 {
 	if (!p || !out) return -EINVAL;
@@ -65,7 +67,7 @@ int zl_ring_create(const struct zl_ring_params *p, struct zl_ring **out)
 	h->magic = ZL_RING_MAGIC; h->ver_major = ZL_RING_VER_MAJOR; h->ver_minor = ZL_RING_VER_MINOR;
 	h->hdr_size = ZL_RING_HDR_SIZE; h->slot_size = (uint32_t)ss; h->slot_count = c;
 	h->policy = p->policy; h->clock_id = p->clock_id ? p->clock_id : CLOCK_MONOTONIC;
-	h->features = p->features; h->sample_format = p->sample_format; h->kind = ZL_KIND_QUEUE;
+	h->features = p->features | ((p->flags & ZL_RING_NO_TRACE) ? ZL_FEAT_NO_TRACE : 0); h->sample_format = p->sample_format; h->kind = ZL_KIND_QUEUE;
 	h->stream_id = p->stream_id; h->schema_hash = p->schema_hash; h->period_ns = p->period_ns;
 	snprintf(h->name, sizeof(h->name), "%s", p->name ? p->name : "");
 	atomic_store_explicit(&h->state, ZL_RING_LIVE, memory_order_release);

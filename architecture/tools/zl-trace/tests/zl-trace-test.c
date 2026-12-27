@@ -26,12 +26,35 @@ static void *thr_flood(void *a) { (void)a; zl_trace_thread_init("flood", 64);
 	for (int i = 0; i < 10000; i++) ZL_TRACE_INSTANT("flood");
 	usleep(30000); ZL_TRACE_INSTANT("flood-end");
 	return NULL; }
+/* ring push/pop hook: ek producer thread, ek reader thread; NO_TRACE ring trace mein nahi aana chahiye */
+static struct zl_ring *tr_ring, *tr_quiet; static struct zl_ring_reader *tr_rd;
+static void *thr_prod(void *a) { (void)a; zl_trace_thread_init("prod", 4096);
+	for (uint32_t i = 0; i < 500; i++) { zl_ring_push(tr_ring, &i, sizeof i, zl_now_ns(), i, 0); zl_ring_push(tr_quiet, &i, sizeof i, zl_now_ns(), i, 0); usleep(200); }
+	return NULL; }
+static void *thr_cons(void *a) { (void)a; zl_trace_thread_init("cons", 4096);
+	int got = 0; uint64_t end = zl_now_ns() + 3000000000ull;
+	while (got < 500 && zl_now_ns() < end) { struct zl_sample_hdr h; uint32_t v; if (zl_ring_pop(tr_rd, &h, &v, sizeof v) == (int)sizeof v) got++; else usleep(50); }
+	return NULL; }
+static int child_rings(void)
+{
+	struct zl_ring_params p = { .name = "tt-ring", .slot_payload = 4, .slot_count = 1024, .flags = ZL_RING_NO_MLOCK };
+	struct zl_ring_params q = { .name = "tt-quiet", .slot_payload = 4, .slot_count = 1024, .flags = ZL_RING_NO_MLOCK | ZL_RING_NO_TRACE };
+	if (zl_ring_create(&p, &tr_ring) || zl_ring_create(&q, &tr_quiet)) return 1;
+	int pfd; uint32_t idx; if (zl_ring_reader_alloc(tr_ring, 0, &pfd, &idx)) return 1;
+	struct zl_attach_opts ao = { .wait_mode = ZL_WAIT_SPIN };
+	if (zl_ring_attach(zl_ring_data_fd(tr_ring), pfd, &ao, &tr_rd)) return 1;
+	zl_ring_reader_activate(tr_ring, idx);
+	pthread_t a, b; pthread_create(&b, NULL, thr_cons, NULL); pthread_create(&a, NULL, thr_prod, NULL);
+	pthread_join(a, NULL); pthread_join(b, NULL);
+	return 0;
+}
 static int child(const char *what)
 {
 	(void)what;
 	if (!strcmp(what, "events")) {
 		pthread_t a, b; pthread_create(&a, NULL, thr_a, NULL); pthread_create(&b, NULL, thr_b, NULL);
 		pthread_join(a, NULL); pthread_join(b, NULL);
+	} else if (!strcmp(what, "rings")) { if (child_rings()) return 1;
 	} else if (!strcmp(what, "flood")) { pthread_t f; pthread_create(&f, NULL, thr_flood, NULL); pthread_join(f, NULL); }
 	else if (!strcmp(what, "speed")) {
 		zl_trace_thread_init("speed", 4096);
@@ -63,7 +86,8 @@ static int run_child(const char *what, int traced, char *outbuf, size_t cap)
 	int st; waitpid(p, &st, 0);
 	return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
-static void reset(void) { nF = 0; nE = 0; nK = 0; char c[64]; snprintf(c, sizeof c, "rm -rf %s", DIRP); (void)!system(c); }
+static void drop_names(void) { for (int i = 0; i < nF; i++) for (int k = 0; k < 256; k++) { free(F[i].names[k]); F[i].names[k] = NULL; } }
+static void reset(void) { drop_names(); nF = 0; nE = 0; nK = 0; char c[64]; snprintf(c, sizeof c, "rm -rf %s", DIRP); (void)!system(c); }
 
 static int count_type(const char *name, int type) { size_t n = 0; for (size_t i = 0; i < nE; i++) if (E[i].type == type && !strcmp(ename(&E[i]), name)) n++; return (int)n; }
 
@@ -92,13 +116,36 @@ static int t_events(void)
 	/* stats: work ~50 us */
 	printf("    stats:\n");
 	fflush(stdout);
-	nF = 0; nE = 0; cmd_stats(DIRP);
+	drop_names(); nF = 0; nE = 0; cmd_stats(DIRP);
+	return 0;
+}
+
+static int t_rings(void)
+{
+	reset();
+	CHECK(run_child("rings", 1, NULL, 0) == 0, "child\n");
+	load_dir(DIRP);
+	int pu = count_type("ring tt-ring", ZL_TR_RING_PUSH), po = count_type("ring tt-ring", ZL_TR_RING_POP);
+	int qu = count_type("ring tt-quiet", ZL_TR_RING_PUSH), own = count_type("ring zl-trace", ZL_TR_RING_PUSH) + count_type("ring zl-trace", ZL_TR_RING_POP);
+	/* har pop ka seq kisi push se mile */
+	int matched = 0;
+	for (size_t i = 0; i < nE; i++) if (E[i].type == ZL_TR_RING_POP)
+		for (size_t j = 0; j < nE; j++) if (E[j].type == ZL_TR_RING_PUSH && E[j].v == E[i].v && E[j].ts <= E[i].ts) { matched++; break; }
+	char out[256]; snprintf(out, sizeof out, "%s/rings.json", DIRP);
+	drop_names(); nF = 0; nE = 0; cmd_export(DIRP, out);
+	FILE *f = fopen(out, "r"); int fs = 0, ff = 0; char l[1024];
+	while (f && fgets(l, sizeof l, f)) { if (strstr(l, "\"ph\":\"s\"")) fs++; if (strstr(l, "\"ph\":\"f\"")) ff++; }
+	if (f) fclose(f);
+	printf("    tt-ring: push %d, pop %d, seq mile %d; NO_TRACE ring %d events, zl-trace ke apne ring %d; export mein flow start %d, end %d\n", pu, po, matched, qu, own, fs, ff);
+	printf("    stats:\n"); fflush(stdout);
+	drop_names(); nF = 0; nE = 0; cmd_stats(DIRP);
+	CHECK(pu == 500 && po == 500 && matched == 500 && qu == 0 && own == 0 && fs == 500 && ff == 500, "ring trace\n");
 	return 0;
 }
 
 static int t_export(void)
 {
-	nF = 0; nE = 0;
+	drop_names(); nF = 0; nE = 0;
 	char j[256]; snprintf(j, sizeof j, "%s/trace.json", DIRP);
 	CHECK(cmd_export(DIRP, j) == 0, "export\n");
 	FILE *f = fopen(j, "r"); CHECK(f, "json\n");
@@ -169,7 +216,7 @@ static int t_kernel_record(void)
 	int r = cmd_record(DIRP, 1.0, NULL);
 	waitpid(c, NULL, 0);
 	CHECK(r == 0, "record\n");
-	nF = 0; nE = 0; nK = 0;
+	drop_names(); nF = 0; nE = 0; nK = 0;
 	load_dir(DIRP); char p[256]; snprintf(p, sizeof p, "%s/kernel.txt", DIRP); load_kernel(p);
 	uint64_t umin = ~0ull, umax = 0, kmin = ~0ull, kmax = 0; int sw_child = 0;
 	uint32_t tids[8]; int nt = 0;
@@ -203,6 +250,7 @@ int main(int argc, char **argv)
 	int have = geteuid() == 0 && (!access("/sys/kernel/tracing/trace", F_OK) || !access("/sys/kernel/debug/tracing/trace", F_OK));
 	if (have) result("7 kernel record + user events ek timeline pe", t_kernel_record());
 	else printf("SKIP 7 kernel record (tracefs nahi)\n");
+	result("8 zl-ring push/pop: har sample ka event, flow, NO_TRACE ring nahi, push -> pop latency", t_rings());
 	reset();
 	printf("%s: %d fail\n", fails ? "FAIL" : "PASS", fails);
 	return fails;

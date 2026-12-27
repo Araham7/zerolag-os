@@ -36,3 +36,6 @@ QEMU arm64 mein: `architecture/kernel/qemu` se `ZL_TEST=ring ZL_ISOL=2-3 EXTRA="
 Short design: [`docs/architecture.md`](../../docs/architecture.md), section "Layer 5: zl-ring IPC".
 
 Wapas: [architecture/](../README.md)
+
+**Trace hook (27 Dec):** `zl_ring_trace_fn` (NULL = band). libzl-trace `ZL_TRACE_DIR` pe ise set karta hai, aur har push (commit se pehle) aur pop pe ring ka naam + seq jaata hai. `ZL_RING_NO_TRACE` (params flag) header mein `ZL_FEAT_NO_TRACE` bit lagata hai, to us ring ke push aur pop dono trace nahi hote. [result](../kernel/qemu/results/2026-12-27-zl-ring-trace.md)
+

@@ -88,6 +88,36 @@ void zl_trace_flush(void)
 	pthread_mutex_lock(&flk); while (drain()) {} pthread_mutex_unlock(&flk);
 }
 
+/* ring ke naam ki apni copy (shared header ka pointer ring band hone pe chala jaata hai; event naam ka
+ * pointer flusher baad mein padhta hai). Har thread ka chhota cache: zyadatar ek hi pointer baar baar. */
+#define MAX_RINGS 64
+static struct { _Atomic int st; char name[72]; } rings[MAX_RINGS];   /* st: 0 khaali, 1 bhar raha, 2 taiyaar */
+static __thread struct { const char *p; const char *n; } rc[8];
+static __thread unsigned rc_i;
+static const char *ring_name(const char *p)
+{
+	for (int i = 0; i < 8; i++) if (rc[i].p == p && !strncmp(rc[i].n + 5, p, 63)) return rc[i].n;   /* pointer dobara use ho sakta */
+	char want[72]; snprintf(want, sizeof want, "ring %.63s", p);
+	const char *n = NULL;
+	for (int i = 0; i < MAX_RINGS && !n; i++) {
+		int st = atomic_load(&rings[i].st);
+		if (st == 2 && !strcmp(rings[i].name, want)) n = rings[i].name;
+		else if (st == 0) {
+			int z = 0;
+			if (atomic_compare_exchange_strong(&rings[i].st, &z, 1)) { memcpy(rings[i].name, want, sizeof want); atomic_store(&rings[i].st, 2); n = rings[i].name; }
+			else if (atomic_load(&rings[i].st) == 2 && !strcmp(rings[i].name, want)) n = rings[i].name;
+		}
+	}
+	if (!n) return NULL;
+	rc[rc_i % 8].p = p; rc[rc_i % 8].n = n; rc_i++;
+	return n;
+}
+static void ring_hook(int dir, const char *name, uint32_t seq)
+{
+	const char *n = ring_name(name);
+	if (n) zl_trace_event(dir ? ZL_TR_RING_POP : ZL_TR_RING_PUSH, n, seq);
+}
+
 __attribute__((constructor)) static void zl_trace_setup(void)
 {
 	const char *dir = getenv("ZL_TRACE_DIR");
@@ -101,6 +131,7 @@ __attribute__((constructor)) static void zl_trace_setup(void)
 	uint32_t ver = 1, pid = (uint32_t)getpid(); char c16[16] = { 0 }; snprintf(c16, sizeof c16, "%s", comm);
 	out(ZL_TRACE_MAGIC, 4); out(&ver, 4); out(&pid, 4); out(c16, 16); out_flush();
 	zl_trace_on = 1;
+	if (!getenv("ZL_TRACE_NO_RINGS")) zl_ring_trace_fn = ring_hook;
 	pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
 	pthread_create(&th, &at, flusher, NULL);
 	atexit(zl_trace_flush);
@@ -115,7 +146,7 @@ int zl_trace_thread_init(const char *name, uint32_t slots)
 	t->tid = (pid_t)syscall(SYS_gettid);
 	if (name) snprintf(t->name, sizeof t->name, "%s", name); else pthread_getname_np(pthread_self(), t->name, sizeof t->name);
 	struct zl_ring_params p = { .name = "zl-trace", .slot_payload = sizeof(struct ev), .slot_count = slots,
-	                            .policy = ZL_POLICY_DROP_NEWEST, .flags = ZL_RING_NO_MLOCK };
+	                            .policy = ZL_POLICY_DROP_NEWEST, .flags = ZL_RING_NO_MLOCK | ZL_RING_NO_TRACE };
 	int e = zl_ring_create(&p, &t->ring);
 	if (e) { free(t); return e; }
 	int pfd; uint32_t idx;

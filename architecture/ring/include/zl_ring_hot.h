@@ -113,6 +113,8 @@ static inline int zl_ring_push(struct zl_ring *r, const void *data, uint16_t len
 	if (!p) return -ENOBUFS;
 	memcpy(p, data, len);
 	sh->ts_ns = ts_ns; sh->seq = src_seq; sh->len = len; sh->flags |= flags;
+	zl_ring_trace_fn_t tf = zl_ring_trace_fn;       /* commit se pehle: push ka pal pop se pehle hi dikhe */
+	if (tf && !(r->hdr->features & ZL_FEAT_NO_TRACE)) tf(0, r->hdr->name, src_seq);
 	zl_ring_commit(r);
 	return 0;
 }
@@ -178,6 +180,8 @@ static inline int zl_ring_pop(struct zl_ring_reader *rd, struct zl_sample_hdr *o
 		atomic_store_explicit(&rd->page->tail, t, memory_order_release);
 		atomic_fetch_add_explicit(&rd->page->pops, 1, memory_order_relaxed);
 		zl__add_lost(rd, lost_now);
+		zl_ring_trace_fn_t tf = zl_ring_trace_fn;
+		if (tf && !(rd->hdr->features & ZL_FEAT_NO_TRACE)) tf(1, rd->hdr->name, tmp.seq);
 		return (int)tmp.len;
 	}
 }

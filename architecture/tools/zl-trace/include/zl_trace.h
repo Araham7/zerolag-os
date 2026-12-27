@@ -9,6 +9,9 @@
  * macro sirf ek int check hai. Event = naam ka pointer + type + value (string ki copy nahi: naam literal ho).
  * Timestamp CLOCK_MONOTONIC, wahi jo kernel ftrace "mono" clock deta hai, isliye dono ek timeline pe.
  * "zl-trace export DIR -o trace.json" sab .ztr aur kernel.txt ko Perfetto / chrome://tracing JSON banata hai.
+ * Tracing chalu ho to har zl-ring push aur pop bhi apne aap event banta hai (libzl-ring ka hook); export mein
+ * push se pop tak teer (flow), aur "zl-trace stats" har ring ka push -> pop latency deta hai. Kisi ring ko
+ * chhodna ho to ZL_RING_NO_TRACE.
  */
 #ifndef ZL_TRACE_H
 #define ZL_TRACE_H
@@ -17,7 +20,8 @@
 extern "C" {
 #endif
 
-enum zl_trace_type { ZL_TR_BEGIN = 1, ZL_TR_END = 2, ZL_TR_INSTANT = 3, ZL_TR_COUNTER = 4 };
+enum zl_trace_type { ZL_TR_BEGIN = 1, ZL_TR_END = 2, ZL_TR_INSTANT = 3, ZL_TR_COUNTER = 4,
+                     ZL_TR_RING_PUSH = 5, ZL_TR_RING_POP = 6 };   /* naam = "ring <ring ka naam>", value = sample seq */
 
 extern int zl_trace_on;          /* 1 = ZL_TRACE_DIR set tha */
 void zl_trace_event(int type, const char *name, int64_t value);

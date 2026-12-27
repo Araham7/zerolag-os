@@ -38,6 +38,13 @@ enum zl_event_kind  { ZL_EV_CLOSED = 1, ZL_EV_MOVED = 2, ZL_EV_REVOKED = 3 };   
 #define ZL_FEAT_RETURN_RING (1u << 1)
 
 #define ZL_RING_NO_MLOCK    (1u << 0)    /* zl_ring_params.flags */
+#define ZL_RING_NO_TRACE    (1u << 1)    /* zl_ring_params.flags: is ring ke push/pop trace mat karo (zl-trace, zl-log ke apne rings) */
+#define ZL_FEAT_NO_TRACE    (1u << 15)   /* header features: wahi, reader ko bhi pata chale */
+
+/* Trace hook: libzl-trace (ZL_TRACE_DIR ho tab) ise set karta hai. NULL = band (hot path mein ek load + branch).
+ * dir 0 = push, 1 = pop; name = ring ka naam (shared header), seq = sample ka seq. */
+typedef void (*zl_ring_trace_fn_t)(int dir, const char *name, uint32_t seq);
+extern zl_ring_trace_fn_t zl_ring_trace_fn;
 #define ZL_RD_RELIABLE      (1u << 0)    /* reader_alloc flags: DROP_NEWEST mein iska tail gina jaata hai */
 
 /* sample flags */

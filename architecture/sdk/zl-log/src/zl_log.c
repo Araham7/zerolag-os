@@ -89,7 +89,7 @@ int zl_log_thread_init(const char *name, uint32_t slots)
 	if (name) snprintf(t->name, sizeof t->name, "%s", name);
 	else { char b[16] = ""; pthread_getname_np(pthread_self(), b, sizeof b); snprintf(t->name, sizeof t->name, "%s", b); }
 	struct zl_ring_params p = { .name = "zl-log", .slot_payload = sizeof(struct rec), .slot_count = slots,
-	                            .policy = ZL_POLICY_DROP_NEWEST, .flags = ZL_RING_NO_MLOCK };
+	                            .policy = ZL_POLICY_DROP_NEWEST, .flags = ZL_RING_NO_MLOCK | ZL_RING_NO_TRACE };
 	int e = zl_ring_create(&p, &t->ring);
 	if (e) { free(t); return e; }
 	int pfd; uint32_t idx;
