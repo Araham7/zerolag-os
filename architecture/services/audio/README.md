@@ -50,6 +50,8 @@ wake_us p50 100 p99 242 ...          # speaker thread tick se kitna der jaaga
 
 `emu` (QEMU TCG): latency, xrun aur drop sirf naape jaate hain, jaanche nahi, kyunki emulator mein thread 5-9 ms tak der se jaagta hai. Natije: [`../../kernel/qemu/results/2026-12-27-zl-audiod.md`](../../kernel/qemu/results/2026-12-27-zl-audiod.md).
 
+**Logs:** speaker thread ka har xrun aur mic band/khula [zl-log](../../sdk/zl-log/README.md) se (RT-safe): `zl-log show --name zl-audiod`.
+
 **Aage:** app ke playback streams (app -> zl-audiod ka ulta ring), mixer, ALSA mmap backend, `SCHED_DEADLINE` budget, asli phone pe loopback se round-trip.
 
 Design: [`docs/architecture.md`](../../../docs/architecture.md), "Layer 7: Media services".

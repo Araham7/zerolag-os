@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# build-initramfs.sh: chhota busybox initramfs, jisme static cyclictest + hackbench + zl-dltest + zl-rtsetup + zl-ring test/bench/control-socket test + zl-capd + zl-hwd/zl-hw + zl-audiod + zl-sensord + zl-admitd hain.
+# build-initramfs.sh: chhota busybox initramfs, jisme static cyclictest + hackbench + zl-dltest + zl-rtsetup + zl-ring test/bench/control-socket test + zl-capd + zl-hwd/zl-hw + zl-audiod + zl-sensord + zl-admitd + zl-logd hain.
 # Output: $WORK/initramfs.cpio.gz
 set -euo pipefail
 
@@ -94,15 +94,22 @@ HWSRC="$HWD/src/zl_hw.c $HWD/src/hwmap.c"
 "${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $HWINC "$HWD/tests/zl-hw-test.c" "$HWD/src/zl_hwd.c" $HWSRC "$CAP/src/zl_cap.c" "$CAP/src/zl_capd.c" $RINGSRC -lm -o "$ROOT/usr/bin/zl-hw-test"
 "${CC_PREFIX}strip" "$ROOT/usr/bin/zl-hwd" "$ROOT/usr/bin/zl-hw" "$ROOT/usr/bin/zl-hw-test"
 cp "$HERE/../../boards/sim/hwmap.toml" "$ROOT/etc/zl/hwmap.toml"
+# libzl-log + zl-logd + zl-log (architecture/sdk/zl-log/): RT-safe logging
+ZLOG="$HERE/../../sdk/zl-log"
+LOGINC="-I$ZLOG/include"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static $LOGINC "$ZLOG/zl-logd.c" "$ZLOG/src/zl_logd.c" -o "$ROOT/usr/bin/zl-logd"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $LOGINC -I"$RING/include" "$ZLOG/zl-log.c" "$ZLOG/src/zl_log.c" "$RING/src/zl_ring.c" -o "$ROOT/usr/bin/zl-log"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $LOGINC -I"$RING/include" "$ZLOG/tests/zl-log-test.c" "$ZLOG/src/zl_logd.c" "$ZLOG/src/zl_log.c" "$RING/src/zl_ring.c" -o "$ROOT/usr/bin/zl-log-test"
+"${CC_PREFIX}strip" "$ROOT/usr/bin/zl-logd" "$ROOT/usr/bin/zl-log" "$ROOT/usr/bin/zl-log-test"
 # zl-audiod (architecture/services/audio/): mic -> speaker
 AUD="$HERE/../../services/audio"
-"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $HWINC "$AUD/zl-audiod.c" "$AUD/src/zl_audiod.c" $HWSRC "$CAP/src/zl_cap.c" $RINGSRC -lm -o "$ROOT/usr/bin/zl-audiod"
-"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $HWINC "$AUD/tests/zl-audio-test.c" "$AUD/src/zl_audiod.c" "$HWD/src/zl_hwd.c" $HWSRC "$CAP/src/zl_cap.c" "$CAP/src/zl_capd.c" $RINGSRC -lm -o "$ROOT/usr/bin/zl-audio-test"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $HWINC $LOGINC "$AUD/zl-audiod.c" "$AUD/src/zl_audiod.c" "$ZLOG/src/zl_log.c" $HWSRC "$CAP/src/zl_cap.c" $RINGSRC -lm -o "$ROOT/usr/bin/zl-audiod"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $HWINC $LOGINC "$AUD/tests/zl-audio-test.c" "$AUD/src/zl_audiod.c" "$ZLOG/src/zl_log.c" "$HWD/src/zl_hwd.c" $HWSRC "$CAP/src/zl_cap.c" "$CAP/src/zl_capd.c" $RINGSRC -lm -o "$ROOT/usr/bin/zl-audio-test"
 "${CC_PREFIX}strip" "$ROOT/usr/bin/zl-audiod" "$ROOT/usr/bin/zl-audio-test"
 # zl-sensord (architecture/services/sensord/): gyro + accel -> /hw/orientation
 SDD="$HERE/../../services/sensord"
-"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $HWINC "$SDD/zl-sensord.c" "$SDD/src/zl_sensord.c" $HWSRC $RINGSRC -lm -o "$ROOT/usr/bin/zl-sensord"
-"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $HWINC "$SDD/tests/zl-sensor-test.c" "$SDD/src/zl_sensord.c" "$HWD/src/zl_hwd.c" $HWSRC "$CAP/src/zl_cap.c" $RINGSRC -lm -o "$ROOT/usr/bin/zl-sensor-test"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $HWINC $LOGINC "$SDD/zl-sensord.c" "$SDD/src/zl_sensord.c" "$ZLOG/src/zl_log.c" $HWSRC $RINGSRC -lm -o "$ROOT/usr/bin/zl-sensord"
+"${CC_PREFIX}gcc" -std=gnu11 -O2 -Wall -static -pthread $HWINC $LOGINC "$SDD/tests/zl-sensor-test.c" "$SDD/src/zl_sensord.c" "$ZLOG/src/zl_log.c" "$HWD/src/zl_hwd.c" $HWSRC "$CAP/src/zl_cap.c" $RINGSRC -lm -o "$ROOT/usr/bin/zl-sensor-test"
 "${CC_PREFIX}strip" "$ROOT/usr/bin/zl-sensord" "$ROOT/usr/bin/zl-sensor-test"
 # zl-admitd + zl-admit (architecture/services/admit/): RT contract admission
 ADM="$HERE/../../services/admit"

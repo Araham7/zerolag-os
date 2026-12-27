@@ -780,7 +780,7 @@ Ye paanch hisse kisi ek layer ke nahi hain, par inke bina baaki layers ko test y
 | Hissa | Kya karta hai | Design |
 | --- | --- | --- |
 | **zl-trace** | ek hi timeline pe saare timestamps: IRQ, ring push/pop, frame flip, deadline miss | kernel tracepoints (`ftrace`) + userspace events ek binary file mein; PC pe Perfetto jaise viewer mein kholne ke liye converter |
-| **zl-log** | logs, RT path ko roke bina | har process ka ek chhota zl-ring; RT thread sirf binary record likhta hai (format string ka id + args), string banana baad mein background thread karta hai |
+| **zl-log** | logs, RT path ko roke bina | har thread ka ek chhota zl-ring (`DROP_NEWEST`); RT thread sirf binary record likhta hai (format string ka pointer + args), string banana baad mein background thread karta hai. **Bana (27 Dec):** [`sdk/zl-log/`](../architecture/sdk/zl-log/README.md): `ZL_LOG` ~150 ns, zl-logd saare processes ek file mein, zl-audiod aur zl-sensord isi se log karte ([result](../architecture/kernel/qemu/results/2026-12-27-zl-log.md)) |
 | **Build system** | toolchain, rootfs, images | shuruaat Buildroot se (aarch64 toolchain, busybox, musl ya glibc, libdrm, Mesa), apne packages ek Buildroot external tree mein. Baad mein chaho to apna build system |
 | **Updates** | naya OS bina phone kharab kiye | do rootfs slots (A aur B) userdata mein; naya image doosre slot mein, U-Boot env mein boot count; 3 baar fail hua to purane slot pe wapas |
 | **Power** | battery bachana, RT todhe bina | screen off pe RT island ka budget kam (sirf jo hard contracts chal rahe), normal cores suspend; screen on pe RT cores fix frequency. Ye battery vs latency ka asli tradeoff hai |

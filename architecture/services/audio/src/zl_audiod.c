@@ -14,6 +14,7 @@
 #include "zl_cap.h"
 #include "zl_ring_hot.h"
 #include "zl_ring_ctl.h"
+#include "zl_log.h"
 #include "../../../init/zl-init/zl_service.h"
 #include <errno.h>
 #include <math.h>
@@ -80,6 +81,7 @@ static void *mic_thread(void *arg)
 {
 	(void)arg;
 	pthread_setname_np(pthread_self(), "audio-mic");
+	zl_log_thread_init("audio-mic", 64);
 	/* mic thread bhi RT: speaker ke CPU pe, ek priority neeche (speaker ki ghadi pehle) */
 	if (A.cpu >= 0) { cpu_set_t cs; CPU_ZERO(&cs); CPU_SET(A.cpu, &cs); pthread_setaffinity_np(pthread_self(), sizeof cs, &cs); }
 	if (A.fifo > 1) { struct sched_param sp = { .sched_priority = A.fifo - 1 }; pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp); }
@@ -90,6 +92,7 @@ static void *mic_thread(void *arg)
 		char why[128] = "";
 		int e = zl_cap_request(A.cap_sock, A.mic, ZL_CAP_READ | ZL_CAP_STREAM, 0, &tok, &g, why, sizeof why);
 		if (e) {
+			if (A.mic_state != 2) ZL_LOG(ZL_W, "%s ka token nahi mila: %s %s", A.mic, strerror(-e), why);
 			A.mic_state = 2; snprintf(A.mic_why, sizeof A.mic_why, "token nahi: %s %s", strerror(-e), why);
 			msleep(back); if (back < 1000) back *= 2; continue;
 		}
@@ -105,6 +108,7 @@ static void *mic_thread(void *arg)
 			msleep(back); if (back < 1000) back *= 2; continue;
 		}
 		A.mic_opens++; back = 50;
+		ZL_LOG(ZL_I, "%s khula (open %llu)", A.mic, (unsigned long long)A.mic_opens);
 		A.mic_state = 1; A.mic_why[0] = 0;
 		uint32_t rc0 = 0;
 		while (!g_stop) {
@@ -124,6 +128,7 @@ static void *mic_thread(void *arg)
 			/* fatal: -EPERM (ijazat gayi), -EPIPE (node band), -ENOTCONN (zl-hwd lauta nahi) */
 			A.mic_state = l == -EPERM ? 2 : 3;
 			snprintf(A.mic_why, sizeof A.mic_why, "mic stream band: %s", strerror(-l));
+			ZL_LOG(ZL_W, "mic stream band: %s, dobara judunga", strerror(-l));
 			break;
 		}
 		zl_stream_close(s);
@@ -156,6 +161,7 @@ static void *spk_thread(void *arg)
 {
 	(void)arg;
 	pthread_setname_np(pthread_self(), "audio-spk");
+	zl_log_thread_init("audio-spk", 256);       /* RT loop se pehle: ring yahin banta hai */
 	if (A.cpu >= 0) { cpu_set_t cs; CPU_ZERO(&cs); CPU_SET(A.cpu, &cs); pthread_setaffinity_np(pthread_self(), sizeof cs, &cs); }
 	if (A.fifo > 0) {
 		struct sched_param sp = { .sched_priority = A.fifo };
@@ -182,6 +188,7 @@ static void *spk_thread(void *arg)
 		}
 		if (!d) {                                     /* underrun */
 			A.xruns++; A.silence++; A.state = 0;
+			ZL_LOG(ZL_W, "xrun %llu: fifo khaali, chup bajaya, phir prefill %u", (unsigned long long)A.xruns, A.prefill);   /* RT-safe */
 			zl_ring_push(A.out, &silence, sizeof silence, T, oseq++, ZL_AUDIO_F_SILENCE);
 			continue;
 		}

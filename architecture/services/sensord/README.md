@@ -41,6 +41,8 @@ sim board: roll = 0.5 sin(2 pi 0.25 T) rad (~29 deg), yaw = 0.5 T rad, gyro x pe
 
 Natije: [`../../kernel/qemu/results/2026-12-27-zl-sensord.md`](../../kernel/qemu/results/2026-12-27-zl-sensord.md).
 
+**Logs:** filter reset aur streams khule/band [zl-log](../../sdk/zl-log/README.md) se: `zl-log show --name zl-sensord`.
+
 **Aage:** `/hw/orientation` ko zl-hwd ke tree mein hi dikhana (abhi apne socket pe), magnetometer (9 axis) se yaw, step counter, gyro bias ka khud andaza.
 
 Design: [`docs/architecture.md`](../../../docs/architecture.md), "Layer 7: Media services".

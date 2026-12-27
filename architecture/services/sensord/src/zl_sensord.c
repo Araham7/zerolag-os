@@ -13,6 +13,7 @@
 #include "zl_hw.h"
 #include "zl_ring_hot.h"
 #include "zl_ring_ctl.h"
+#include "zl_log.h"
 #include "../../../init/zl-init/zl_service.h"
 #include <errno.h>
 #include <math.h>
@@ -103,13 +104,15 @@ static void *fusion_thread(void *arg)
 {
 	(void)arg;
 	pthread_setname_np(pthread_self(), "sensord-fusion");
+	zl_log_thread_init("fusion", 64);
 	if (S.cpu >= 0) { cpu_set_t cs; CPU_ZERO(&cs); CPU_SET(S.cpu, &cs); pthread_setaffinity_np(pthread_self(), sizeof cs, &cs); }
 	if (S.fifo > 0) { struct sched_param sp = { .sched_priority = S.fifo }; pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp); }
 	uint32_t oseq = 0;
 	while (!g_stop) {
 		struct zl_stream *g = open_vec3(S.gyro, 0), *a = g ? open_vec3(S.accel, 0) : NULL;
-		if (!g || !a) { if (g) zl_stream_close(g); S.state = 2; msleep(200); continue; }
+		if (!g || !a) { if (g) zl_stream_close(g); if (S.state != 2) ZL_LOG(ZL_W, "%s / %s nahi khule, dobara koshish", S.gyro, S.accel); S.state = 2; msleep(200); continue; }
 		S.opens++; S.state = 1;
+		ZL_LOG(ZL_I, "%s + %s khule, fusion chalu", S.gyro, S.accel);
 		int have_q = 0, have_a = 0; uint64_t last_ts = 0, n = 0, a_ts = 0;
 		double ax = 0, ay = 0, az = 0;
 		uint32_t decim = 1, settle = 0;
@@ -134,7 +137,7 @@ static void *fusion_thread(void *arg)
 				/* pehla sample, ya bada gap/DISCONT (zl-hwd restart): taaza accel se dobara shuru */
 				if (!fresh) { S.no_accel++; have_q = 0; continue; }
 				q_from_accel(S.q, ax, ay, az);
-				if (S.out_n || n) S.resets++;
+				if (S.out_n || n) { S.resets++; ZL_LOG(ZL_W, "filter reset %llu (DISCONT ya gap), taaze accel se shuru", (unsigned long long)S.resets); }
 				have_q = 1; last_ts = h.ts_ns; settle = 200; n = 0;
 				continue;
 			}

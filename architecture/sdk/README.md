@@ -6,7 +6,7 @@ Apps ke liye library aur examples. App manifest (`app.toml`) ka contract, stream
 
 - [`examples/`](examples/)
 - [`libzl/`](libzl/)
-- [`zl-log/`](zl-log/)
+- [`zl-log/`](zl-log/): libzl-log, zl-logd, zl-log (bana, 27 Dec)
 
 Pura design: [`docs/architecture.md`](../../docs/architecture.md), section "Layer 8: App model, RT contracts aur admission control".
 

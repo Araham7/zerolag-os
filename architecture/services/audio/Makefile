@@ -7,11 +7,12 @@ CFLAGS  ?= -std=gnu11 -O2 -Wall -Wextra
 RING     = ../../ring
 CAP      = ../cap
 HWD      = ../../hwd
-CPPFLAGS += -I$(HWD)/include -I$(RING)/include -I$(RING)/proto -I$(CAP)/include
+LOG      = ../../sdk/zl-log
+CPPFLAGS += -I$(HWD)/include -I$(RING)/include -I$(RING)/proto -I$(CAP)/include -I$(LOG)/include
 LDLIBS   += -pthread -lm
 B = build
 RING_SRC = $(RING)/src/zl_ring.c $(RING)/src/zl_ring_server.c $(RING)/src/zl_ring_client.c $(RING)/src/zl_ring_stream.c $(RING)/proto/zl_ring_proto.c
-AUD_SRC  = src/zl_audiod.c $(HWD)/src/zl_hw.c $(HWD)/src/hwmap.c $(CAP)/src/zl_cap.c $(RING_SRC)
+AUD_SRC  = src/zl_audiod.c $(LOG)/src/zl_log.c $(HWD)/src/zl_hw.c $(HWD)/src/hwmap.c $(CAP)/src/zl_cap.c $(RING_SRC)
 TEST_SRC = tests/zl-audio-test.c $(AUD_SRC) $(HWD)/src/zl_hwd.c $(CAP)/src/zl_capd.c
 
 all: $(B)/zl-audiod $(B)/zl-audio-test
