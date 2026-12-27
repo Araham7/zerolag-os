@@ -330,11 +330,11 @@ if [ "$TEST" = admit ]; then
   # zl-admitd (Layer 8) kernel ke saath: har RT CPU ka root partition (zl-rtsetup), phir contracts
   # ko cgroup zl.rtN + SCHED_DEADLINE se lagana. Boot: ZL_ISOL=2-3 ZL_ISOL_DOMAIN=0.
   hk_default
-  echo "===== [1/5] RT partitions: zl-rtsetup --rt $CPUS --hk $HK ====="
+  echo "===== [1/6] RT partitions: zl-rtsetup --rt $CPUS --hk $HK ====="
   zl-rtsetup --rt "$CPUS" --hk "$HK" | grep -E 'partition|FAIL|done'; echo "zl-rtsetup exit: $?"
-  echo; echo "===== [2/5] zl-admit-test apply $CPUS ====="
+  echo; echo "===== [2/6] zl-admit-test apply $CPUS ====="
   zl-admit-test apply "$CPUS" 2>/dev/null; echo "(exit $?)"
-  echo; echo "===== [3/5] zl-admit CLI: do apps contract rakhe hue, teesri ko counter-offer ====="
+  echo; echo "===== [3/6] zl-admit CLI: do apps contract rakhe hue, teesri ko counter-offer ====="
   mkdir -p /run/zl
   zl-admitd --rt-cpus "$CPUS" --apply --hwmap /etc/zl/hwmap.toml 2>/dev/null & ADPID=$!; sleep 1
   zl-admit request --name a1 --runtime 4000 --period 10000 --hold 3 &
@@ -344,7 +344,7 @@ if [ "$TEST" = admit ]; then
   zl-admit request --name a3 --runtime 6000 --period 10000
   zl-admit request --name a4 --runtime 200 --period 1000 --stream /hw/gyro@2000
   wait %2 %3 2>/dev/null; kill $ADPID; wait $ADPID 2>/dev/null
-  echo; echo "===== [4/5] zl-admitd kernel ke baaki DL tasks bhi ginta hai: CPU B pe zl-admitd ke bahar ek DL task (4 ms / 10 ms) ====="
+  echo; echo "===== [4/6] zl-admitd kernel ke baaki DL tasks bhi ginta hai: CPU B pe zl-admitd ke bahar ek DL task (4 ms / 10 ms) ====="
   A=$(cpulist "$CPUS" | sed -n 1p); B=$(cpulist "$CPUS" | sed -n 2p)
   zl-admitd --rt-cpus "$CPUS" --apply --hwmap /etc/zl/hwmap.toml 2>/dev/null & ADPID=$!; sleep 1
   incg zl.rt$B zl-dltest run 8 $B ext:4000:10000:10000:500 >/tmp/ext.log 2>&1 & EXT=$!; sleep 1.5
@@ -356,7 +356,18 @@ if [ "$TEST" = admit ]; then
   zl-admit request --name x3 --runtime 5000 --period 10000 --hold 1
   wait $X1 2>/dev/null; kill $(pidof zl-dltest) 2>/dev/null; wait $EXT 2>/dev/null   # $EXT subshell hai, dltest nahi
   sleep 0.5; echo "-- bahar ka task band: $(zl-admit ls | grep "^cpu $B")"; kill $ADPID; wait $ADPID 2>/dev/null
-  echo; echo "===== [5/5] daemons apna RT contract zl-admitd se lete hain: zl-audiod speaker (hard 300/1000 us), zl-sensord fusion (firm 200/1000 us) ====="
+  echo; echo "===== [5/6] renegotiation kernel pe: dono RT CPUs pe soft music (6 ms / 10 ms, min 3 ms), phir hard call (5 ms) ====="
+  zl-admitd --rt-cpus "$CPUS" --apply --hwmap /etc/zl/hwmap.toml 2>/dev/null & ADPID=$!; sleep 1
+  zl-admit request --name music1 --class soft --runtime 6000 --min-runtime 3000 --period 10000 --hold 6 & M1=$!
+  zl-admit request --name music2 --class soft --runtime 6000 --min-runtime 3000 --period 10000 --hold 6 & M2=$!
+  sleep 1.5; zl-admit ls
+  echo "-- hard call 5000 us: kisi CPU pe 0.6 + 0.5 > 0.95, to ek music 4500 tak kam hoga, call ko kernel DEADLINE milega:"
+  zl-admit request --name call --class hard --runtime 5000 --period 10000 --hold 2 & C1=$!; sleep 1
+  zl-admit ls
+  wait $C1 2>/dev/null; sleep 0.5
+  echo "-- call gaya:"; zl-admit ls
+  wait $M1 $M2 2>/dev/null; kill $ADPID; wait $ADPID 2>/dev/null
+  echo; echo "===== [6/6] daemons apna RT contract zl-admitd se lete hain: zl-audiod speaker (hard 300/1000 us), zl-sensord fusion (firm 200/1000 us) ====="
   printf 'grant uid=0 node=/hw/mic/0\nverifier uid=0\n' > /tmp/caps.conf
   zl-capd --config /tmp/caps.conf 2>/dev/null & R1=$!; sleep 0.5
   zl-hwd --no-mlock 2>/dev/null & R2=$!; sleep 1

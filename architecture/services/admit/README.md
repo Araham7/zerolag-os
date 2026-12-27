@@ -1,6 +1,6 @@
 # services/admit/: zl-admitd
 
-Layer 8: app kaam shuru karne se pehle contract maangta hai ("har 10 ms mein 2 ms CPU, aur `/hw/gyro` 1000 Hz pe"). zl-admitd hisaab lagata hai aur **GRANT** ya **DENY + wajah + counter-offer** deta hai. Haan bola to kernel pe bhi lagata hai (`--apply`): app ka process RT CPU ke cgroup `zl.rtN` mein, aur thread pe `SCHED_DEADLINE`. **Abhi kya bana hai (2026-12-27):** CPU, hardware aur thermal check, counter-offer, kernel pe lagana, `zl-admit` CLI. zl-audiod aur zl-sensord bhi apna RT thread isi se bante hain (`zl_admit_rt_thread`, neeche). Renegotiation (overload pe soft contracts kam karna) aage.
+Layer 8: app kaam shuru karne se pehle contract maangta hai ("har 10 ms mein 2 ms CPU, aur `/hw/gyro` 1000 Hz pe"). zl-admitd hisaab lagata hai aur **GRANT** ya **DENY + wajah + counter-offer** deta hai. Haan bola to kernel pe bhi lagata hai (`--apply`): app ka process RT CPU ke cgroup `zl.rtN` mein, aur thread pe `SCHED_DEADLINE`. **Abhi kya bana hai (2026-12-27):** CPU, hardware aur thermal check, counter-offer, kernel pe lagana, `zl-admit` CLI. zl-audiod aur zl-sensord bhi apna RT thread isi se bante hain (`zl_admit_rt_thread`, neeche). **Renegotiation** bhi: hard/firm ke liye soft contracts apne `min_runtime_us` tak kam hote hain aur baad mein wapas badhte hain ([result](../../kernel/qemu/results/2026-12-27-admit-renegotiation.md)).
 
 ```mermaid
 flowchart TB
@@ -40,6 +40,14 @@ int fd = zl_admit_rt_thread(&ro, desc, sizeof desc, &cpu);   /* RT thread ke and
 
 GRANT + `--apply` = thread `SCHED_DEADLINE` pe; GRANT sirf hisaab = grant ke CPU pe pin + FIFO; DENY ya zl-admitd nahi = `cpu` + `fifo`. `desc` mein ek line ki halat (daemons ise halat file ki `rt` line mein likhte hain). Daemon option: `--admit-runtime-us N` (0 = mat maango), `--admit-sock P`. QEMU: [result](../../kernel/qemu/results/2026-12-27-daemons-admit.md).
 
+## Renegotiation
+
+- Soft contract `min_runtime_us=N` ke saath maango: zl-admitd use N tak kam kar sakta hai. Bina iske soft bhi kabhi kam nahi hota.
+- Hard/firm kahin fit na ho to woh RT CPU chuna jaata hai jahan sabse kam chhedna pade; sabse zyada chhod sakne wala soft pehle kam hota hai (kernel pe bhi). App ko `RENEG id= runtime_us= period_us= want_us= reason=` milta hai (`zl_admit_event()`).
+- Min tak bhi kam karke jagah na bane to kuch nahi chheda jaata: `DENY why=cpu` + counter-offer.
+- Contract jaate hi us CPU ke kam kiye soft contracts jitna ho sake wapas badhte hain (phir `RENEG`).
+- `LIST`: `contract 1 music soft cpu 2 4500/10000 us (maanga 6000, kam kiya)`. CLI: `zl-admit request --class soft --runtime 6000 --min-runtime 3000 --period 10000 --hold 10`.
+
 ## Protocol (`/run/zl/admit.sock`, SOCK_SEQPACKET, ek line)
 
 ```text
@@ -75,7 +83,8 @@ QEMU mein (kernel ke saath): `ZL_TEST=admit ZL_ISOL=2-3 ZL_ISOL_DOMAIN=0 ./run-q
 5. `/hw/gyro@2000` mana (offer 1000 Hz), anjaan node mana, `/hw/mic/0` pe `token=`
 6. 90 C pe firm mana, hard chalta; 60 C pe firm chalta
 7. (sirf `apply`) zl-admitd ki had jaan bujh ke 1.0: 10 apps mein 8 ko `SCHED_DEADLINE` + sahi cgroup, 2 ko kernel `EBUSY` = `DENY why=kernel`; ek app khatam to nayi ko jagah
-8. `SIGTERM`: saaf band
+8. renegotiation: hard ke liye soft min tak kam (RENEG 4500), min se neeche nahi (DENY), hard gaya to wapas (RENEG 6000)
+9. `SIGTERM`: saaf band
 
 Natije: [`../../kernel/qemu/results/2026-12-27-zl-admitd.md`](../../kernel/qemu/results/2026-12-27-zl-admitd.md).
 

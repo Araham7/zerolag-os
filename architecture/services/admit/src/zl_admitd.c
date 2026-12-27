@@ -41,6 +41,7 @@
 struct contract {
 	int      used, client;
 	uint32_t id, runtime, deadline, period;
+	uint32_t want_rt, min_rt;              /* maanga runtime; soft ko renegotiation mein kitna tak kam kar sakte */
 	int      cls, cpu, applied, pending;   /* pending: cgroup mein daala, APPLY ka intezaar */
 	double   u;
 	pid_t    pid, tid;
@@ -62,7 +63,7 @@ static struct {
 	struct contract c[MAX_CONTRACTS];
 	struct client cl[MAX_CLIENTS];
 	uint32_t next_id;
-	uint64_t granted, denied;
+	uint64_t granted, denied, renegs;
 } D;
 
 static volatile sig_atomic_t g_stop;
@@ -151,16 +152,17 @@ static void write_status(void)
 	if (!D.status) return;
 	char tmp[256]; snprintf(tmp, sizeof tmp, "%s.tmp", D.status);
 	FILE *f = fopen(tmp, "we"); if (!f) return;
-	fprintf(f, "limit %.2f soft_limit %.2f granted %llu denied %llu apply %d\n", D.limit, D.soft_limit,
-	        (unsigned long long)D.granted, (unsigned long long)D.denied, D.apply);
+	fprintf(f, "limit %.2f soft_limit %.2f granted %llu denied %llu renegs %llu apply %d\n", D.limit, D.soft_limit,
+	        (unsigned long long)D.granted, (unsigned long long)D.denied, (unsigned long long)D.renegs, D.apply);
 	for (int i = 0; i < D.n_cpus; i++) { char l[160]; cpu_line(l, sizeof l, i); fputs(l, f); }
 	for (int i = 0; i < MAX_CONTRACTS; i++) if (D.c[i].used)
-		fprintf(f, "contract %u %s %s cpu %d %u/%u us u %.3f pid %d tid %d applied %d\n", D.c[i].id, D.c[i].name, cls_name[D.c[i].cls],
-		        D.c[i].cpu, D.c[i].runtime, D.c[i].period, D.c[i].u, (int)D.c[i].pid, (int)D.c[i].tid, D.c[i].applied);
+		fprintf(f, "contract %u %s %s cpu %d %u/%u us u %.3f pid %d tid %d applied %d want %u min %u\n", D.c[i].id, D.c[i].name, cls_name[D.c[i].cls],
+		        D.c[i].cpu, D.c[i].runtime, D.c[i].period, D.c[i].u, (int)D.c[i].pid, (int)D.c[i].tid, D.c[i].applied, D.c[i].want_rt, D.c[i].min_rt);
 	fclose(f);
 	rename(tmp, D.status);
 }
 
+static void regrow(int cpu);
 static void release(struct contract *k)
 {
 	int i = cpu_idx(k->cpu);
@@ -170,6 +172,7 @@ static void release(struct contract *k)
 		if (!access(p, F_OK)) set_other(k->tid);
 	}
 	k->used = 0;
+	regrow(k->cpu);
 }
 
 /* line se "key=value"; NULL = nahi */
@@ -197,6 +200,80 @@ static void deny(int fd, const char *why, const char *extra, const char *fmt, ..
 	reply(fd, "DENY why=%s reason=\"%s\"%s%s", why, r, extra && *extra ? " " : "", extra ? extra : "");
 }
 
+/* ---------- renegotiation: hard/firm ke liye soft contracts ko unke min tak kam karna ---------- */
+static void notify(struct contract *k, const char *why)
+{
+	char m[160];
+	int l = snprintf(m, sizeof m, "RENEG id=%u runtime_us=%u period_us=%u want_us=%u reason=\"%s\"", k->id, k->runtime, k->period, k->want_rt, why);
+	if (k->client >= 0 && D.cl[k->client].fd >= 0) send(D.cl[k->client].fd, m, (size_t)l, MSG_NOSIGNAL | MSG_DONTWAIT);
+}
+static int set_runtime(struct contract *k, uint32_t rt)
+{
+	if (k->applied) {
+		int e = set_dl(k->tid, rt, k->deadline, k->period);
+		if (e) return e;
+	}
+	int i = cpu_idx(k->cpu);
+	double nu = (double)rt / k->period;
+	if (i >= 0) { D.used[i] += nu - k->u; if (D.used[i] < 1e-9) D.used[i] = 0; }
+	k->runtime = rt; k->u = nu;
+	return 0;
+}
+/* CPU i pe soft contracts kitna chhod sakte hain */
+static double shrinkable(int i)
+{
+	double a = 0;
+	for (int j = 0; j < MAX_CONTRACTS; j++) {
+		struct contract *k = &D.c[j];
+		if (k->used && !k->pending && k->cls == ZL_CLASS_SOFT && k->cpu == D.cpus[i] && k->runtime > k->min_rt)
+			a += (double)(k->runtime - k->min_rt) / k->period;
+	}
+	return a;
+}
+/* CPU i pe need jitni jagah banao: sabse bade (chhod sakne wale) soft pehle */
+static int shrink(int i, double need, uint32_t for_id, const char *for_name)
+{
+	char why[96]; snprintf(why, sizeof why, "%s (contract %u) ke liye jagah", for_name, for_id);
+	while (need > 1e-9) {
+		struct contract *b = NULL; double bf = 0;
+		for (int j = 0; j < MAX_CONTRACTS; j++) {
+			struct contract *k = &D.c[j];
+			if (!k->used || k->pending || k->cls != ZL_CLASS_SOFT || k->cpu != D.cpus[i] || k->runtime <= k->min_rt) continue;
+			double f = (double)(k->runtime - k->min_rt) / k->period;
+			if (f > bf) { bf = f; b = k; }
+		}
+		if (!b) return -1;
+		double take = bf < need ? bf : need;
+		uint32_t take_us = (uint32_t)ceil(take * b->period - 1e-6);
+		uint32_t nrt = b->runtime > take_us ? b->runtime - take_us : 0;
+		if (nrt < b->min_rt) nrt = b->min_rt;
+		double got = (double)(b->runtime - nrt) / b->period;
+		if (set_runtime(b, nrt)) return -1;              /* kernel ne kam karna mana kiya (hota nahi) */
+		D.renegs++;
+		notify(b, why);
+		need -= got;
+	}
+	return 0;
+}
+/* contract gaya: CPU ke kam kiye hue soft contracts ko jitna ho sake wapas badhao */
+static void regrow(int cpu)
+{
+	int i = cpu_idx(cpu);
+	if (i < 0) return;
+	scan_kernel();
+	for (int j = 0; j < MAX_CONTRACTS; j++) {
+		struct contract *k = &D.c[j];
+		if (!k->used || k->pending || k->cls != ZL_CLASS_SOFT || k->cpu != cpu || k->runtime >= k->want_rt) continue;
+		double fr = D.limit - tot(i);
+		if (fr <= 1e-9) break;
+		uint32_t add = (uint32_t)floor(fr * k->period + 1e-6), nrt = k->runtime + add;
+		if (nrt > k->want_rt) nrt = k->want_rt;
+		if (nrt <= k->runtime || set_runtime(k, nrt)) continue;
+		D.renegs++;
+		notify(k, nrt == k->want_rt ? "jagah wapas: poora maanga mila" : "jagah wapas: thoda");
+	}
+}
+
 static void do_admit(int ci, char **w, int n)
 {
 	struct client *cl = &D.cl[ci];
@@ -209,7 +286,9 @@ static void do_admit(int ci, char **w, int n)
 	uint32_t per = (v = kv(w, n, "period_us")) ? (uint32_t)strtoul(v, NULL, 10) : 0;
 	uint32_t dl = (v = kv(w, n, "deadline_us")) ? (uint32_t)strtoul(v, NULL, 10) : per;
 	pid_t tid = (v = kv(w, n, "tid")) ? (pid_t)atoi(v) : 0;
+	uint32_t min_rt = (v = kv(w, n, "min_runtime_us")) ? (uint32_t)strtoul(v, NULL, 10) : rt;
 	if (cls < 0) { deny(cl->fd, "bad", NULL, "class hard, firm ya soft"); return; }
+	if (!min_rt || min_rt > rt) { deny(cl->fd, "bad", NULL, "min_runtime_us 1 .. runtime_us hona chahiye (mila %u, runtime %u)", min_rt, rt); return; }
 	if (!rt || per < 100 || per > 1000000 || rt > dl || dl > per) {
 		deny(cl->fd, "bad", NULL, "chahiye: 0 < runtime <= deadline <= period, period 100 us .. 1 s (mila %u/%u/%u)", rt, dl, per); return;
 	}
@@ -246,6 +325,17 @@ static void do_admit(int ci, char **w, int n)
 		if (D.cpus[i] == D.irq_cpu && rt > D.irq_max_runtime) { if (tot(i) + u <= lim + 1e-9) irq_block = 1; continue; }
 		if (tot(i) + u > lim + 1e-9) continue;
 		if (best < 0 || tot(i) < tot(best)) best = i;
+	}
+	int reneg = -1; double reneg_need = 0;
+	if (best < 0 && cls != ZL_CLASS_SOFT) {
+		/* renegotiation: kisi CPU pe soft contracts apne min tak kam hon to fit? (sabse kam chhedna) */
+		for (int i = 0; i < D.n_cpus; i++) {
+			if (same >= 0 && D.cpus[i] != same) continue;
+			if (D.cpus[i] == D.irq_cpu && rt > D.irq_max_runtime) continue;
+			double need = tot(i) + u - lim;
+			if (need > 0 && shrinkable(i) + 1e-9 >= need && (reneg < 0 || need < reneg_need)) { reneg = i; reneg_need = need; }
+		}
+		if (reneg >= 0) best = reneg;
 	}
 	if (best < 0) {
 		/* counter-offer: sabse zyada khaali CPU (IRQ niyam ke saath) */
@@ -286,7 +376,11 @@ static void do_admit(int ci, char **w, int n)
 		   thread purane (housekeeping) CPU pe hai = EPERM. Client naye CPU pe aa ke APPLY bhejta hai. */
 		k->pending = 1;
 	}
+	k->want_rt = rt; k->min_rt = min_rt;
 	k->used = 1; k->id = ++D.next_id;
+	if (reneg >= 0 && shrink(best, reneg_need, k->id, name)) {          /* hota nahi: shrinkable() ne dekh liya tha */
+		k->used = 0; deny(cl->fd, "cpu", NULL, "soft contracts kam nahi ho paaye"); return;
+	}
 	D.used[best] += u;
 	if (k->pending) { reply(cl->fd, "MOVED id=%u cpu=%d", k->id, k->cpu); write_status(); return; }
 	D.granted++;
@@ -332,7 +426,13 @@ static void handle(int ci, char *msg)
 		scan_kernel();
 		for (int i = 0; i < D.n_cpus && o < (int)sizeof b - 160; i++) o += cpu_line(b + o, sizeof b - (size_t)o, i);
 		for (int i = 0; i < MAX_CONTRACTS && o < (int)sizeof b - 100; i++) if (D.c[i].used)
-			o += snprintf(b + o, sizeof b - (size_t)o, "contract %u %s %s cpu %d %u/%u us\n", D.c[i].id, D.c[i].name, cls_name[D.c[i].cls], D.c[i].cpu, D.c[i].runtime, D.c[i].period);
+		{
+			struct contract *k = &D.c[i];
+			o += snprintf(b + o, sizeof b - (size_t)o, "contract %u %s %s cpu %d %u/%u us", k->id, k->name, cls_name[k->cls], k->cpu, k->runtime, k->period);
+			if (k->runtime != k->want_rt) o += snprintf(b + o, sizeof b - (size_t)o, " (maanga %u, kam kiya)", k->want_rt);
+			else if (k->min_rt != k->want_rt) o += snprintf(b + o, sizeof b - (size_t)o, " (min %u)", k->min_rt);
+			o += snprintf(b + o, sizeof b - (size_t)o, "\n");
+		}
 		send(fd, b, (size_t)o, MSG_NOSIGNAL | MSG_DONTWAIT);
 		return;
 	}

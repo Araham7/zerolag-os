@@ -237,6 +237,47 @@ static int t_apply(void)
 	return 0;
 }
 
+static int t_reneg(void)
+{
+	stop(); start("--rt-cpus 2", NULL);               /* ek hi RT CPU: soft ko kam karna hi padega */
+	int f1 = zl_admit_connect(SOCK), f2 = zl_admit_connect(SOCK), f3 = zl_admit_connect(SOCK), f4 = zl_admit_connect(SOCK);
+	struct zl_admit_reply o; struct zl_admit_reneg ev;
+	struct zl_admit_req music = { .name = "music", .cls = ZL_CLASS_SOFT, .runtime_us = 6000, .period_us = 10000, .min_runtime_us = 3000 };
+	struct zl_admit_req fixed = { .name = "fixed", .cls = ZL_CLASS_SOFT, .runtime_us = 1000, .period_us = 10000 };
+	CHECK(zl_admit_request(f1, &music, &o) == 0 && o.granted, "music\n");
+	CHECK(zl_admit_request(f4, &fixed, &o) == 0 && o.granted, "fixed\n");
+	/* hard 0.4: 0.6 + 0.1 + 0.4 = 1.1 > 0.95: music ko 0.15 chhodna hoga (fixed ka min = runtime) */
+	struct zl_admit_req call = { .name = "call", .cls = ZL_CLASS_HARD, .runtime_us = 4000, .period_us = 10000 };
+	CHECK(zl_admit_request(f2, &call, &o) == 0, "call\n");
+	int g2 = o.granted; double util = o.util;
+	int e1 = zl_admit_event(f1, &ev, 500);
+	printf("    soft music 6000 (min 3000) + soft fixed 1000 (min nahi), hard call 4000: %s util %.3f; music ko RENEG: %s %u us (maanga %u, \"%s\")\n",
+	       g2 ? "GRANT" : "DENY", util, e1 == 1 ? "haan" : "nahi", ev.runtime_us, ev.want_us, ev.reason);
+	CHECK(g2 && e1 == 1 && ev.runtime_us == 4500 && ev.want_us == 6000 && util <= 0.95 + 1e-6, "renegotiation\n");
+	int fe = zl_admit_event(f4, &ev, 100);
+	CHECK(fe == 0, "fixed (min nahi) ko kam nahi karna tha\n");
+	/* ek aur hard 0.3: music sirf 0.15 aur chhod sakta hai (min 3000) = jagah nahi */
+	struct zl_admit_req call2 = { .name = "call2", .cls = ZL_CLASS_HARD, .runtime_us = 3000, .period_us = 10000 };
+	zl_admit_request(f3, &call2, &o);
+	int e3 = zl_admit_event(f1, &ev, 100);
+	printf("    doosra hard 3000: %s why=%s (music min tak bhi kam ho to jagah nahi), music ko RENEG %s\n", o.granted ? "GRANT" : "DENY", o.why, e3 == 1 ? "aaya (galat)" : "nahi");
+	CHECK(!o.granted && !strcmp(o.why, "cpu") && e3 == 0, "doosra hard\n");
+	/* soft ko soft ke liye kam nahi karte */
+	struct zl_admit_req s2 = { .name = "s2", .cls = ZL_CLASS_SOFT, .runtime_us = 500, .period_us = 10000 };
+	zl_admit_request(f3, &s2, &o);
+	CHECK(!o.granted && zl_admit_event(f1, &ev, 100) == 0, "soft ne soft ko kam kiya\n");
+	char b[ZL_ADMIT_MSG]; zl_admit_list(f3, b, sizeof b);
+	char *ml = strstr(b, "music"); char line[128] = ""; if (ml) sscanf(ml, "%127[^\n]", line);
+	/* call gaya: music wapas 6000 */
+	close(f2); 
+	int e4 = zl_admit_event(f1, &ev, 1000);
+	printf("    LIST: \"contract .. %s\"; call band: music ko RENEG %s %u us (\"%s\")\n", line, e4 == 1 ? "haan" : "nahi", ev.runtime_us, ev.reason);
+	CHECK(strstr(line, "4500/10000") && strstr(line, "maanga 6000") && e4 == 1 && ev.runtime_us == 6000, "wapas badhna\n");
+	close(f1); close(f3); close(f4); msleep(50);
+	stop(); start(NULL, NULL);
+	return 0;
+}
+
 static int t_term(void)
 {
 	int ex = stop();
@@ -264,7 +305,8 @@ int main(int argc, char **argv)
 	result("5 hardware: rate ki had, anjaan node, mic ko token", t_hw());
 	result("6 thermal: garam pe sirf hard", t_thermal());
 	if (apply) result("7 kernel pe: cgroup zl.rtN + SCHED_DEADLINE, kernel EBUSY = DENY", t_apply());
-	result("8 SIGTERM pe saaf band", t_term());
+	result("8 renegotiation: hard ke liye soft apne min tak kam, hard gaya to wapas", t_reneg());
+	result("9 SIGTERM pe saaf band", t_term());
 	unlink(MAP);
 	char cmd[64]; snprintf(cmd, sizeof cmd, "rm -rf %s", TH); (void)!system(cmd);
 	printf("%s: %d fail\n", fails ? "FAIL" : "PASS", fails);

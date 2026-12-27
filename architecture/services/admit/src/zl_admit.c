@@ -25,18 +25,60 @@ int zl_admit_connect(const char *sock)
 	return fd;
 }
 
+/* zl-admitd beech mein RENEG bhej sakta hai (hamare soft contract ka runtime badla): jawab ka intezaar
+ * karte waqt use yahan rakh lo, zl_admit_event() se milega */
+#define EVQ 16
+static struct { int fd; struct zl_admit_reneg ev; } evq[EVQ];
+static int evn;
+static int getv(const char *line, const char *key, char *out, size_t cap);
+static void parse_reneg(const char *line, struct zl_admit_reneg *e)
+{
+	char v[64]; memset(e, 0, sizeof *e);
+	if (!getv(line, "id", v, sizeof v)) e->id = (uint32_t)strtoul(v, NULL, 10);
+	if (!getv(line, "runtime_us", v, sizeof v)) e->runtime_us = (uint32_t)strtoul(v, NULL, 10);
+	if (!getv(line, "period_us", v, sizeof v)) e->period_us = (uint32_t)strtoul(v, NULL, 10);
+	if (!getv(line, "want_us", v, sizeof v)) e->want_us = (uint32_t)strtoul(v, NULL, 10);
+	getv(line, "reason", e->reason, sizeof e->reason);
+}
+static void stash(int fd, const char *line)
+{
+	if (evn == EVQ) { memmove(evq, evq + 1, sizeof evq[0] * (EVQ - 1)); evn--; }   /* sabse purana chhodo */
+	evq[evn].fd = fd; parse_reneg(line, &evq[evn].ev); evn++;
+}
+
 static int xfer(int fd, const char *msg, char *rep, size_t cap)
 {
 	if (send(fd, msg, strlen(msg), MSG_NOSIGNAL) < 0) return -errno;
+	for (;;) {
+		struct pollfd p = { fd, POLLIN, 0 };
+		int r = poll(&p, 1, 3000);
+		if (r == 0) return -ETIMEDOUT;
+		if (r < 0) return -errno;
+		ssize_t n = recv(fd, rep, cap - 1, 0);
+		if (n < 0) return -errno;
+		if (n == 0) return -ECONNRESET;
+		rep[n] = 0;
+		if (strncmp(rep, "RENEG", 5)) return 0;
+		stash(fd, rep);
+	}
+}
+
+int zl_admit_event(int fd, struct zl_admit_reneg *ev, int timeout_ms)
+{
+	for (int i = 0; i < evn; i++)
+		if (evq[i].fd == fd) { *ev = evq[i].ev; memmove(evq + i, evq + i + 1, sizeof evq[0] * (size_t)(evn - i - 1)); evn--; return 1; }
 	struct pollfd p = { fd, POLLIN, 0 };
-	int r = poll(&p, 1, 3000);
-	if (r == 0) return -ETIMEDOUT;
+	int r = poll(&p, 1, timeout_ms);
 	if (r < 0) return -errno;
-	ssize_t n = recv(fd, rep, cap - 1, 0);
-	if (n < 0) return -errno;
+	if (!r) return 0;
+	char b[ZL_ADMIT_MSG];
+	ssize_t n = recv(fd, b, sizeof b - 1, MSG_DONTWAIT);
 	if (n == 0) return -ECONNRESET;
-	rep[n] = 0;
-	return 0;
+	if (n < 0) return errno == EAGAIN ? 0 : -errno;
+	b[n] = 0;
+	if (strncmp(b, "RENEG", 5)) return 0;               /* anjaan: chhodo */
+	parse_reneg(b, ev);
+	return 1;
 }
 
 /* key=value ya key="value with spaces" */
@@ -83,6 +125,7 @@ int zl_admit_request(int fd, const struct zl_admit_req *r, struct zl_admit_reply
 	if (r->deadline_us) n += snprintf(m + n, sizeof m - (size_t)n, " deadline_us=%u", r->deadline_us);
 	for (int i = 0; i < r->n_streams && i < 8; i++) n += snprintf(m + n, sizeof m - (size_t)n, " stream=%s", r->streams[i]);
 	if (r->tid) n += snprintf(m + n, sizeof m - (size_t)n, " tid=%d", (int)r->tid);
+	if (r->min_runtime_us) n += snprintf(m + n, sizeof m - (size_t)n, " min_runtime_us=%u", r->min_runtime_us);
 	if (n >= (int)sizeof m) return -E2BIG;
 	char rep[ZL_ADMIT_MSG];
 	int e = xfer(fd, m, rep, sizeof rep);

@@ -12,6 +12,9 @@
  *             [offer_rate_hz= node=]
  *     (tid ke saath, zl-admitd --apply: pehle "MOVED id=3 cpu=2": process cgroup zl.rt2 mein. Library thread ke
  *      CPU 2 pe aane ka intezaar karti hai, phir "APPLY id=3" -> GRANT applied=1 ya DENY why=kernel)
+ *   ADMIT ... class=soft min_runtime_us=3000  -> soft contract jise zl-admitd 3000 us tak kam kar sakta hai
+ *   (zl-admitd khud bhejta hai) RENEG id=3 runtime_us=4500 period_us=10000 want_us=6000 reason="..."
+ *     -> hard/firm contract ke liye tumhara soft contract kam hua, ya jagah wapas aane pe badha
  *   RELEASE id=3 -> OK | ERR
  *   LIST         -> har RT CPU ki line aur har contract ki line
  */
@@ -34,7 +37,10 @@ struct zl_admit_req {
 	const char *streams[8];                        /* "/hw/gyro@1000" */
 	int      n_streams;
 	pid_t    tid;                                  /* 0 = sirf hisaab; warna request karne wala thread khud (gettid) */
+	uint32_t min_runtime_us;                       /* soft: itne tak kam kiya ja sakta hai (0 = runtime, kam nahi) */
 };
+
+struct zl_admit_reneg { uint32_t id, runtime_us, period_us, want_us; char reason[96]; };
 
 struct zl_admit_reply {
 	int      granted;
@@ -54,6 +60,8 @@ int  zl_admit_connect(const char *sock);
 /* 0 = jawab mila (granted ho ya na ho), -errno = baat nahi hui */
 int  zl_admit_request(int fd, const struct zl_admit_req *r, struct zl_admit_reply *out);
 int  zl_admit_release(int fd, uint32_t id);
+/* RENEG aaya? 1 = ev bhara, 0 = nahi (timeout_ms tak ruka), -errno */
+int  zl_admit_event(int fd, struct zl_admit_reneg *ev, int timeout_ms);
 /* LIST ka text buf mein */
 int  zl_admit_list(int fd, char *buf, size_t cap);
 /* jawab ki line padho (tests/CLI ke liye) */
