@@ -7,8 +7,11 @@
  * Socket band (app band ya crash) = stream khatam. App ki buffer latency = slots ms (chhota = kam latency,
  * par app ko waqt pe likhna hoga).
  *
- * Protocol (/run/zl/audio-play.sock, SOCK_SEQPACKET): "PLAY name=N" + SCM_RIGHTS[data_fd, page_fd]
+ * Protocol (/run/zl/audio-play.sock, SOCK_SEQPACKET): "PLAY name=N [gain_db=G]" + SCM_RIGHTS[data_fd, page_fd]
  *   -> "OK id=3" (ab app reader activate kare) | "ERR why=full|bad reason=..."
+ *   usi socket pe baad mein: "VOLUME db=-6" (jawab nahi; ek block = 1 ms mein dheere badalta, click nahi)
+ *   naya connection (bina fds, jaise volume control): "VOLUME id=3 db=-6" -> "OK" | "ERR ..."
+ *   db <= -96 = mute, +12 dB tak
  */
 #ifndef ZL_AUDIO_H
 #define ZL_AUDIO_H
@@ -27,6 +30,10 @@ int  zl_audio_play_open(const char *sock, const char *name, uint32_t slots, stru
 int  zl_audio_play_write(struct zl_audio_play *p, const int16_t frames[ZL_AUDIO_FRAMES], int wait_ms);
 /* ring mein kitne block baaki (abhi bajne hain) */
 uint32_t zl_audio_play_queued(const struct zl_audio_play *p);
+/* apna volume (dB); -96 ya kam = mute */
+int  zl_audio_play_volume(struct zl_audio_play *p, float db);
+/* doosri app ka volume uske id se (status file ki "app ID ..." line) */
+int  zl_audio_volume_by_id(const char *sock, uint32_t id, float db);
 void zl_audio_play_close(struct zl_audio_play *p);
 #ifdef __cplusplus
 }

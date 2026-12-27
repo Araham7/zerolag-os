@@ -31,9 +31,10 @@ zl_audio_play_close(p);
 - **App band ya crash:** socket band hote hi play thread slot ko "ja raha" karta hai; speaker thread jo bacha hai baja deta hai aur phir slot chhod deta hai; play thread ring detach karta hai. Kahin lock nahi: slot ki halat ek atomic hai (0 khaali, 1 chal raha, 2 ja raha, 3 saaf karo).
 - **App par bharosa nahi:** fds `zl_ring_attach` se jaanche jaate hain (memfd seals, header, format aur schema), aur pop toote header pe `-EPROTO` deta hai: aisi app ka slot chhod diya jaata hai. Socket pe sirf wahi uid (ya root).
 - **Mix:** mic x gain + saari apps float mein jodi jaati hain, phir poore mix pe limiter (0.9), isliye do zor ki apps bhi clip nahi karti.
-- Abhi resampling nahi: app ko 48 kHz mono deni hai. Har app ka alag volume aur stereo aage.
+- **Volume:** app apna (`zl_audio_play_volume(p, -6)`) ya volume control kisi bhi app ka id se (`zl_audio_volume_by_id`, `zl-play volume ID DB`). Mix se pehle, 1 ms ki ramp (click nahi), `-96` dB = mute, `+12` dB tak.
+- Abhi resampling nahi: app ko 48 kHz mono deni hai. Stereo aage.
 
-`zl-play` (CLI): `zl-play tone 440 2000 -12` (2 s, -12 dBFS), `zl-play raw file.s16` ya `... | zl-play raw -` (s16le 48 kHz mono), `--slots N` (buffer ms), `--name`, `--sock`.
+`zl-play` (CLI): `zl-play tone 440 2000 -12` (2 s, -12 dBFS), `zl-play --volume -6 tone ...`, `zl-play volume ID DB`, `zl-play raw file.s16` ya `... | zl-play raw -` (s16le 48 kHz mono), `--slots N` (buffer ms), `--name`, `--sock`.
 
 **Do threads kyun:** mic ka kaam block ho sakta hai (futex wait, zl-hwd crash pe reconnect, token maangna). Speaker thread kabhi block nahi hota: har 1 ms pe fifo se ek block leta hai. Fifo khaali = **xrun** (chup bajta hai, ginti badhti hai, phir se prefill). Fifo `prefill + 4` se zyada bhar jaaye (latency badh rahi) to purane blocks chhode jaate hain.
 
@@ -41,7 +42,7 @@ zl_audio_play_close(p);
 
 ```sh
 make                 # build/zl-audiod, build/zl-play, build/libzl-audio.a, build/zl-audio-test
-make test            # 16 tests: zl-capd + zl-hwd (sim mic) + zl-audiod alag processes, apps test se
+make test            # 17 tests: zl-capd + zl-hwd (sim mic) + zl-audiod alag processes, apps test se
 make asan
 ./build/zl-audiod --gain-db -6 --prefill 2 --cpu 3 --fifo 80
 ./build/zl-play tone 440 2000 -12
@@ -59,7 +60,7 @@ periods 1520  played 1498  silence 2  xruns 0  dropped 0  limited 0  late_ticks 
 latency_us p50 1207 p99 1207 ...     # mic ke sample ke pal se speaker tick tak
 wake_us p50 100 p99 242 ...          # speaker thread tick se kitna der jaaga
 apps 1  apps_total 3  apps_refused 0  mixed 724  out_silent 302
-app 3 music chal_raha played 724 underruns 0 queued_ms 8      # har app ki ek line
+app 3 music chal_raha played 724 underruns 0 queued_ms 8 gain_db -6.0   # har app ki ek line
 ```
 
 (asli file mein har key apni line pe.)
@@ -73,15 +74,16 @@ app 3 music chal_raha played 724 underruns 0 queued_ms 8      # har app ki ek li
 5. zl-hwd `kill -9`: zl-audiod zinda, chup bajta hai (xrun gina), naye zl-hwd pe awaaz wapas, pehle block pe `ZL_F_DISCONT`
 6. zl-capd nahi: mic "ijazat_nahi", sirf chup, crash nahi
 7. app akeli (`--mic none`, 440 Hz, buffer 8 ms): 1 s mein 1000 blocks, ek bhi chup nahi, peak 16384, 440 Hz, app underruns 0
-8. mic (peak 4106) + app (8000): dono mile (peak 12052), mic ka ts monitor pe bacha
-9. do apps 30000 + 30000: limiter, peak 29490, clip 0
-10. app wala process `kill -9`: zl-audiod zinda, slot saaf, nayi app jud jaati hai
-11. 8 apps tak; nauvi ko `ERR why=full`
-12. galat format ka ring aur bina fds ka PLAY: `ERR why=bad`, crash nahi
-13. zl-admitd se GRANT: speaker thread grant ke CPU pe, LIST mein contract, zl-audiod band = contract khatam
-14. zl-admitd DENY: wajah `rt` line mein, `--cpu/--fifo` pe chalta raha
-15. zl-admitd nahi: `--cpu/--fifo` pe chalta raha
-16. `SIGTERM`: saaf band, dono sockets hate
+8. app ka volume: -6 dB = 8211, -20 dB = 1638, mute = 0, doosre connection se id pe 0 dB, anjaan id `ENOENT`
+9. mic (peak 4106) + app (8000): dono mile (peak 12052), mic ka ts monitor pe bacha
+10. do apps 30000 + 30000: limiter, peak 29490, clip 0
+11. app wala process `kill -9`: zl-audiod zinda, slot saaf, nayi app jud jaati hai
+12. 8 apps tak; nauvi ko `ERR why=full`
+13. galat format ka ring aur bina fds ka PLAY: `ERR why=bad`, crash nahi
+14. zl-admitd se GRANT: speaker thread grant ke CPU pe, LIST mein contract, zl-audiod band = contract khatam
+15. zl-admitd DENY: wajah `rt` line mein, `--cpu/--fifo` pe chalta raha
+16. zl-admitd nahi: `--cpu/--fifo` pe chalta raha
+17. `SIGTERM`: saaf band, dono sockets hate
 
 `emu` (QEMU TCG): latency, xrun aur drop sirf naape jaate hain, jaanche nahi, kyunki emulator mein thread 5-9 ms tak der se jaagta hai. Natije: [`../../kernel/qemu/results/2026-12-27-zl-audiod.md`](../../kernel/qemu/results/2026-12-27-zl-audiod.md).
 

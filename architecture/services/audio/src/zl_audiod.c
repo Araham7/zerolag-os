@@ -57,6 +57,9 @@ struct app {
 	char name[48];
 	_Atomic uint64_t played, underruns, bad;
 	_Atomic uint32_t queued;
+	_Atomic float gain;              /* app ka volume (linear); play thread likhta, speaker thread padhta */
+	float cur;                       /* sirf speaker thread: abhi ka gain (ek block mein dheere badalta, click nahi) */
+	float db;                        /* status ke liye */
 };
 
 static struct {
@@ -218,7 +221,9 @@ static int mix_apps(float *acc)
 		struct zl_sample_hdr h; struct zl_hw_pcm pcm;
 		int l = zl_ring_pop(a->rd, &h, &pcm, sizeof pcm);
 		if (l == (int)sizeof pcm) {
-			for (int k = 0; k < ZL_HW_PCM_FRAMES; k++) acc[k] += pcm.s[k];
+			float g1 = atomic_load_explicit(&a->gain, memory_order_relaxed), g0 = a->cur, dg = (g1 - g0) / ZL_HW_PCM_FRAMES;
+			for (int k = 0; k < ZL_HW_PCM_FRAMES; k++) acc[k] += pcm.s[k] * (g0 + dg * (float)(k + 1));   /* 1 ms ki ramp */
+			a->cur = g1;
 			a->played++; n++;
 			continue;
 		}
@@ -311,6 +316,14 @@ static void app_free(struct app *a)
 	atomic_store_explicit(&a->st, 0, memory_order_release);
 }
 
+static void set_volume(struct app *a, float db)
+{
+	if (db > 12) db = 12;
+	a->db = db;
+	atomic_store(&a->gain, db <= -96 ? 0.0f : powf(10.0f, db / 20.0f));
+	ZL_LOG(ZL_I, "app %u (%s) volume %.1f dB", a->id, a->name, (double)db);
+}
+
 static void play_accept(void)
 {
 	int c = accept4(A.play_lfd, NULL, NULL, SOCK_CLOEXEC);
@@ -333,6 +346,15 @@ static void play_accept(void)
 			int *in = (int *)CMSG_DATA(cm);
 			for (int j = 0; j < k; j++) { if (nfd < 2) fds[nfd++] = in[j]; else close(in[j]); }
 		}
+	if (n > 0 && !nfd && !strncmp(m, "VOLUME", 6)) {      /* controller: VOLUME id=N db=X (bina fds) */
+		m[n] = 0;
+		const char *iv = strstr(m, "id="), *dv = strstr(m, "db=");
+		uint32_t id = iv ? (uint32_t)strtoul(iv + 3, NULL, 10) : 0; int done = 0;
+		for (int i = 0; i < MAX_APPS && iv && dv; i++)
+			if (atomic_load(&A.app[i].st) == 1 && A.app[i].id == id) { set_volume(&A.app[i], (float)atof(dv + 3)); done = 1; }
+		if (done) snprintf(r, sizeof r, "OK"); else snprintf(r, sizeof r, "ERR why=bad reason=app_%u_nahi", id);
+		send(c, r, strlen(r), MSG_NOSIGNAL); close(c); return;
+	}
 	if (n <= 0 || nfd != 2 || (mh.msg_flags & (MSG_CTRUNC | MSG_TRUNC))) { snprintf(r, sizeof r, "ERR why=bad reason=PLAY_+_2_fds_chahiye"); goto refuse; }
 	m[n] = 0;
 	if (strncmp(m, "PLAY", 4)) { snprintf(r, sizeof r, "ERR why=bad reason=PLAY_chahiye"); goto refuse; }
@@ -350,6 +372,10 @@ static void play_accept(void)
 	a->name[strcspn(a->name, " \n")] = 0;
 	for (char *q = a->name; *q; q++) if ((unsigned char)*q < 0x21 || *q == 0x7f) *q = '_';
 	a->rd = rd; a->fd = c; a->id = ++A.next_id; a->playing = 0;
+	const char *gd = strstr(m, "gain_db=");
+	a->db = gd ? (float)atof(gd + 8) : 0; if (a->db > 12) a->db = 12;
+	a->cur = a->db <= -96 ? 0 : powf(10.0f, a->db / 20.0f);
+	atomic_store(&a->gain, a->cur);
 	a->played = a->underruns = a->bad = 0; a->queued = 0;
 	A.apps_total++;
 	atomic_store_explicit(&a->st, 1, memory_order_release);
@@ -382,7 +408,12 @@ static void *play_thread(void *arg)
 		for (int j = 1; j < n; j++) {
 			if (!pf[j].revents) continue;
 			struct app *a = &A.app[idx[j]];
-			char c; ssize_t r = recv(a->fd, &c, 1, MSG_DONTWAIT);
+			char c[64]; ssize_t r = recv(a->fd, c, sizeof c - 1, MSG_DONTWAIT);
+			if (r > 0) {                                  /* app ka apna message: "VOLUME db=X" (jawab nahi) */
+				c[r] = 0;
+				if (!strncmp(c, "VOLUME", 6) && strstr(c, "db=")) set_volume(a, (float)atof(strstr(c, "db=") + 3));
+				continue;
+			}
 			if (r == 0 || (r < 0 && errno != EAGAIN && errno != EINTR)) {   /* app band/crash: jo bacha hai baj jaaye */
 				int one = 1; atomic_compare_exchange_strong(&a->st, &one, 2);
 			}
@@ -426,9 +457,9 @@ static void write_status(void)
 		struct app *a = &A.app[i];
 		int st = atomic_load(&a->st);
 		if (!st) continue;
-		fprintf(f, "app %u %s %s played %llu underruns %llu queued_ms %u\n", a->id, a->name,
+		fprintf(f, "app %u %s %s played %llu underruns %llu queued_ms %u gain_db %.1f\n", a->id, a->name,
 		        st == 1 ? (a->playing ? "chal_raha" : "prefill") : "ja_raha", (unsigned long long)a->played,
-		        (unsigned long long)a->underruns, a->queued);
+		        (unsigned long long)a->underruns, a->queued, (double)a->db);
 	}
 	fclose(f);
 	rename(tmp, A.status);

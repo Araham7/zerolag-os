@@ -125,6 +125,28 @@ static int t_app_only(void)
 	return 0;
 }
 
+static int t_app_volume(void)
+{
+	/* aud abhi "--mic none" wala (t_app_only se) */
+	struct player pl; CHECK(player_start(&pl, "vol", 440, 16384, 8) == 0, "app\n");
+	msleep(300);
+	struct cap c[4]; char l[200] = "";
+	CHECK(zl_audio_play_volume(pl.p, -6) == 0, "volume\n"); msleep(100); capture(300, &c[0]);
+	zl_audio_play_volume(pl.p, -20); msleep(100); capture(300, &c[1]);
+	zl_audio_play_volume(pl.p, -100); msleep(100); capture(300, &c[2]);
+	msleep(500); stline("app", l, sizeof l);
+	unsigned id = 0; sscanf(l, "%u", &id);
+	int e = zl_audio_volume_by_id(PLAY, id, 0), e2 = zl_audio_volume_by_id(PLAY, 999, 0);
+	msleep(100); capture(300, &c[3]);
+	player_stop(&pl);
+	printf("    16384 ka tone: -6 dB peak %d (8211), -20 dB %d (1638), mute %d, id %u se 0 dB (doosre connection se): %s, peak %d; anjaan id: %s\n",
+	       c[0].peak, c[1].peak, c[2].peak, id, e ? strerror(-e) : "OK", c[3].peak, e2 ? strerror(-e2) : "OK (galat)");
+	printf("    halat: \"app %s\"\n", l);
+	CHECK(abs(c[0].peak - 8211) < 40 && abs(c[1].peak - 1638) < 20 && c[2].peak == 0 && !e && e2 == -ENOENT && c[3].peak >= 16380, "volume\n");
+	CHECK(strstr(l, "gain_db -100.0"), "halat mein gain_db nahi\n");
+	return 0;
+}
+
 static int t_app_mix(void)
 {
 	stop(&aud, SIGTERM);
@@ -163,8 +185,7 @@ static int t_app_kill(void)
 		struct player pl; if (player_start(&pl, "crashy", 440, 8000, 16)) _exit(1);
 		for (;;) pause();
 	}
-	msleep(400);
-	long long a1 = stv("apps");
+	long long a1 = wait_apps(1, 1500);                /* halat file 500 ms pe likhi jaati hai */
 	kill(k, SIGKILL); waitpid(k, NULL, 0);
 	uint64_t t0 = zl_now_ns();
 	long long a2 = wait_apps(0, 2000);
@@ -469,15 +490,16 @@ int main(int argc, char **argv)
 	result("5 zl-hwd kill -9: chup bajta hai, wapas aane pe awaaz", t_hwd_crash());
 	result("6 bina token: mic nahi, chup, crash nahi", t_no_token());
 	result("7 app akeli (mic band): poori awaaz, underrun nahi", t_app_only());
-	result("8 mic + app: dono mile, mic ka ts bacha", t_app_mix());
-	result("9 do zor ki apps: limiter, clip nahi", t_apps_limiter());
-	result("10 app kill -9: zl-audiod zinda, slot saaf, nayi app jud sake", t_app_kill());
-	result("11 8 apps tak, nauvi ko mana", t_app_full());
-	result("12 galat ring / bina fds: mana, crash nahi", t_bad_ring());
-	result("13 contract: zl-admitd se GRANT, speaker thread grant ke CPU pe; band = contract khatam", t_admit_grant());
-	result("14 zl-admitd DENY: --cpu/--fifo pe chalta hai", t_admit_deny());
-	result("15 zl-admitd nahi: --cpu/--fifo pe chalta hai", t_admit_none());
-	result("16 SIGTERM pe saaf band", t_term());
+	result("8 app ka volume: -6, -20 dB, mute, doosre connection se id pe", t_app_volume());
+	result("9 mic + app: dono mile, mic ka ts bacha", t_app_mix());
+	result("10 do zor ki apps: limiter, clip nahi", t_apps_limiter());
+	result("11 app kill -9: zl-audiod zinda, slot saaf, nayi app jud sake", t_app_kill());
+	result("12 8 apps tak, nauvi ko mana", t_app_full());
+	result("13 galat ring / bina fds: mana, crash nahi", t_bad_ring());
+	result("14 contract: zl-admitd se GRANT, speaker thread grant ke CPU pe; band = contract khatam", t_admit_grant());
+	result("15 zl-admitd DENY: --cpu/--fifo pe chalta hai", t_admit_deny());
+	result("16 zl-admitd nahi: --cpu/--fifo pe chalta hai", t_admit_none());
+	result("17 SIGTERM pe saaf band", t_term());
 	stop(&aud, SIGKILL); stop(&hwd, SIGTERM); stop(&capd, SIGTERM);
 	unlink(MAP); unlink(CONF); unlink(ADMST); unlink(ST); unlink("/tmp/zl-at.caps");
 	printf("%s: %d fail\n", fails ? "FAIL" : "PASS", fails);

@@ -90,6 +90,29 @@ int zl_audio_play_write(struct zl_audio_play *p, const int16_t frames[ZL_AUDIO_F
 	}
 }
 
+int zl_audio_play_volume(struct zl_audio_play *p, float db)
+{
+	char m[48]; int l = snprintf(m, sizeof m, "VOLUME db=%.2f", (double)db);
+	return send(p->fd, m, (size_t)l, MSG_NOSIGNAL) < 0 ? -errno : 0;
+}
+
+int zl_audio_volume_by_id(const char *sock, uint32_t id, float db)
+{
+	int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+	if (fd < 0) return -errno;
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	snprintf(a.sun_path, sizeof a.sun_path, "%s", sock ? sock : ZL_AUDIO_PLAY_SOCK);
+	char m[64]; int l = snprintf(m, sizeof m, "VOLUME id=%u db=%.2f", id, (double)db), e = 0;
+	if (connect(fd, (struct sockaddr *)&a, sizeof a) || send(fd, m, (size_t)l, MSG_NOSIGNAL) < 0) e = -errno;
+	else {
+		struct pollfd pf = { fd, POLLIN, 0 }; char r[128];
+		if (poll(&pf, 1, 2000) <= 0) e = -ETIMEDOUT;
+		else { ssize_t n = recv(fd, r, sizeof r - 1, 0); if (n <= 0) e = -ECONNRESET; else { r[n] = 0; if (strncmp(r, "OK", 2)) e = -ENOENT; } }
+	}
+	close(fd);
+	return e;
+}
+
 void zl_audio_play_close(struct zl_audio_play *p)
 {
 	if (!p) return;

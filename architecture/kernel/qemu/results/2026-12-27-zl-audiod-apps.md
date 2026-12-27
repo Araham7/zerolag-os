@@ -35,3 +35,10 @@ Poore stack ([1l/3], producers RT CPUs pe) mein ek app (`zl-play`, normal priori
 - **Buffer = latency:** app ka ring size hi uski buffer latency hai (`queued_ms` 8 ya 15). Game/call ke liye 4-8 ms, music ke liye 32+ ms.
 - **Kharab app baaki ko nahi rokti:** underrun sirf us app ka, aur toote ring wali app ka slot chhod diya jaata hai. Speaker thread kabhi lock ya syscall pe nahi rukta.
 - Asli number arm64 hardware pe. Aage: har app ka volume, stereo, resampling, ALSA mmap.
+
+## Baad mein joda: har app ka volume (27 Dec)
+
+- App apne socket pe `VOLUME db=-6` bhejti hai (`zl_audio_play_volume`), ya volume control naye connection se `VOLUME id=3 db=-6` (`zl_audio_volume_by_id`, `zl-play volume 3 -6`). `-96` ya kam = mute, `+12` dB tak.
+- Speaker thread naya gain ek block (1 ms, 48 frames) mein dheere laata hai, isliye volume badalne pe click nahi. Gain mix se pehle lagta hai, limiter poore mix pe.
+- Test 8 (PC + ASan + QEMU): 16384 ke tone pe -6 dB = peak 8211, -20 dB = 1638, mute = 0, doosre connection se id pe 0 dB = 16384, anjaan id = `ENOENT`. Halat file ki app line mein `gain_db`.
+- Ek QEMU run mein 4 purane timing tests fail hue (zl-hw ka 100 Hz rate, app kill ka halat file padhna, 1.5 s mein 796 blocks), kyunki us waqt emulator dheema chala; agle run mein sab pass. App kill test ab halat file (500 ms pe likhi) ka intezaar karta hai. PC pe 8 mein se 1 run mein test 7 (bina RT priority) ek underrun se fail hua.
