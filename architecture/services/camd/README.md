@@ -17,19 +17,19 @@ flowchart LR
 - **Camera band jab koi app nahi:** pehla app aate hi streaming chalu, aakhri jaate hi band (privacy aur bijli). `/run/zl/camera` mein `state on` UI ke privacy nishaan ke liye.
 - **Dheema app camera nahi rokta:** ek app max 2 frames pakad sakta hai; zyada hon to naye frames use skip (gina jaata hai), baaki apps ko milte rahte. Ek saath 3 apps (8 buffers mein se 2 hamesha driver ke paas).
 - **Crash:** app gaya to uske pakde buffers wapas.
-- **Ijazat:** root aur `--allow-uids` wale uids (SO_PEERCRED); buffer pe likhna mana (dmabuf `O_RDONLY`).
+- **Ijazat:** root aur `--allow-uids` wale system uids (jaise compositor) seedha; baaki har app ko [zl-capd](../cap/README.md) ka token chahiye (node `/hw/camera/back`, read+stream, rate = fps). User ijazat wapas le (`zl-cap revoke`) to us app ko turant `EKEYREVOKED` aur camera band agar wahi aakhri tha. Buffer pe likhna mana (dmabuf `O_RDONLY`).
 
 ```sh
-zl-camd [--dev /dev/video0] [--size 640x360] [--fourcc YUYV] [--fps 30] [--allow-uids 1000]
+zl-camd [--dev /dev/video0] [--size 640x360] [--fourcc YUYV] [--fps 30] [--allow-uids 1000] [--node /hw/camera/back]
 zl-cam                        # halat: state, format, fps, har app ke frames/skip
 zl-cam grab photo.ppm 30      # 30-va frame ki photo (YUYV -> RGB)
 zl-cam bench 90               # fps aur zl-camd -> app ki der
 ```
 
-App ke liye library (`src/libzl_cam.c`): `zl_cam_open`, `zl_cam_next` (frame + mapping), `zl_cam_release`, `zl_cam_buf_fd` (dmabuf seedha GPU/encoder ko).
+App ke liye library (`src/libzl_cam.c`): `zl_cam_open_token` (zl-capd token ke saath), `zl_cam_next` (frame + mapping), `zl_cam_release`, `zl_cam_buf_fd` (dmabuf seedha GPU/encoder ko).
 
-Test: [`tests/zl-cam-test.c`](tests/zl-cam-test.c), QEMU arm64 test kernel ke nakli camera (vivid) pe 8/8 ([result](../../kernel/qemu/results/2026-12-27-zl-camd.md)).
+Test: [`tests/zl-cam-test.c`](tests/zl-cam-test.c), QEMU arm64 test kernel ke nakli camera (vivid) pe 9/9 ([result](../../kernel/qemu/results/2026-12-27-zl-camd.md)).
 
-**Phone pe baaki (bina phone ke nahi ho sakta):** asli sensor (CAMSS + sensor driver, board fragment), RAW Bayer se software ISP (debayer, white balance, noise filter GPU shader se), focus/exposure controls, asli latency (sensor se app tak). Aage: zl-capd token se ijazat (abhi uid list), aur zl-ui/compositor mein seedha dmabuf preview.
+**Phone pe baaki (bina phone ke nahi ho sakta):** asli sensor (CAMSS + sensor driver, board fragment), RAW Bayer se software ISP (debayer, white balance, noise filter GPU shader se), focus/exposure controls, asli latency (sensor se app tak). Aage: zl-ui/compositor mein seedha dmabuf preview (UI track).
 
 Wapas: [architecture/](../../README.md)

@@ -2,6 +2,7 @@
  * Root chahiye (uid badalne ke liye) aur /dev/video* pe capture camera. */
 #define _GNU_SOURCE
 #include "zl_cam.h"
+#include "zl_cap.h"
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -15,9 +16,12 @@
 
 #define SOCK "/tmp/zl-cam-test.sock"
 #define ST   "/tmp/zl-cam-test.status"
+#define CAPP "/tmp/zl-cam-test-cap.sock"
+#define CAPV "/tmp/zl-cam-test-capv.sock"
+#define CAPC "/tmp/zl-cam-test-caps.conf"
 static int fails, num;
-static pid_t camd;
-static char *camd_bin;
+static pid_t camd, capd;
+static char *camd_bin, *capd_bin;
 
 static uint64_t now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000ull + t.tv_nsec; }
 static void msleep(int ms) { struct timespec t = { ms / 1000, (ms % 1000) * 1000000L }; nanosleep(&t, NULL); }
@@ -37,7 +41,8 @@ static void start_camd(void)
 	unlink(ST);
 	camd = fork();
 	if (!camd) {
-		execl(camd_bin, "zl-camd", "--sock", SOCK, "--status", ST, "--allow-uids", "1000", "--size", "640x360", (char *)NULL);
+		execl(camd_bin, "zl-camd", "--sock", SOCK, "--status", ST, "--allow-uids", "1000", "--size", "640x360",
+		      "--cap-verify-sock", CAPV, (char *)NULL);
 		_exit(127);
 	}
 	for (int i = 0; i < 300 && access(SOCK, F_OK); i++) msleep(10);
@@ -46,20 +51,29 @@ static void start_camd(void)
 
 static int open_cam(struct zl_cam **c) { return zl_cam_open(SOCK, c); }
 
-/* child: uid badal ke kholo; exit code = -errno ya 0 (aur PROT_WRITE mana = 0, mila = 9) */
-static int child_open_as(uid_t uid, int try_write)
+/* child: uid badal ke kholo; exit code = -errno ya 0 (aur PROT_WRITE mana = 0, mila = 9).
+ * with_token: pehle zl-capd se token; revoke_wait: frames lete raho jab tak ijazat na jaaye (exit = 0 agar EKEYREVOKED mila) */
+static int child_open_as(uid_t uid, int try_write, int with_token, int revoke_wait, pid_t *bg)
 {
 	pid_t p = fork();
 	if (!p) {
 		if (setgid(uid) || setuid(uid)) _exit(99);
-		struct zl_cam *c; int e = open_cam(&c);
+		int tok = -1; char why[128];
+		if (with_token && zl_cap_request(CAPP, ZL_CAM_NODE, ZL_CAP_READ | ZL_CAP_STREAM, uid == 5557 ? 5 : 30, &tok, NULL, why, sizeof why)) _exit(97);
+		struct zl_cam *c; int e = zl_cam_open_token(SOCK, tok, &c, why, sizeof why);
 		if (e) _exit(-e);
+		if (revoke_wait) {
+			struct zl_cam_frame f; int r;
+			while ((r = zl_cam_next(c, &f, 5000)) == 1) zl_cam_release(c, &f);
+			_exit(r == -EKEYREVOKED ? 0 : 96);
+		}
 		if (try_write) {
 			void *w = mmap(NULL, zl_cam_info(c)->size, PROT_READ | PROT_WRITE, MAP_SHARED, zl_cam_buf_fd(c, 0), 0);
 			_exit(w == MAP_FAILED ? 0 : 9);
 		}
 		_exit(0);
 	}
+	if (bg) { *bg = p; return 0; }
 	int st; waitpid(p, &st, 0);
 	return WIFEXITED(st) ? WEXITSTATUS(st) : 98;
 }
@@ -67,7 +81,14 @@ static int child_open_as(uid_t uid, int try_write)
 int main(int argc, char **argv)
 {
 	camd_bin = argc > 1 ? argv[1] : "zl-camd";
+	capd_bin = argc > 2 ? argv[2] : "zl-capd";
 	setvbuf(stdout, NULL, _IOLBF, 0);
+	FILE *cf = fopen(CAPC, "w");
+	fprintf(cf, "grant uid=5556 node=" ZL_CAM_NODE " verbs=read,stream max_rate=60\ngrant uid=5557 node=" ZL_CAM_NODE " verbs=read,stream max_rate=5\nverifier uid=0\n");
+	fclose(cf);
+	unlink(CAPP); unlink(CAPV);
+	if (!(capd = fork())) { execl(capd_bin, "zl-capd", "--config", CAPC, "--app-sock", CAPP, "--verify-sock", CAPV, "--status", "/tmp/zl-cam-test.caps", (char *)NULL); _exit(127); }
+	for (int i = 0; i < 300 && (access(CAPP, F_OK) || access(CAPV, F_OK)); i++) msleep(10);
 	start_camd();
 
 	/* 1 */
@@ -144,7 +165,7 @@ int main(int argc, char **argv)
 	result("app crash: uske buffers wapas; aakhri app gaya = camera band", ok && got == 20 && off);
 
 	/* 6 ijazat */
-	int r_bad = child_open_as(5555, 0), r_good = child_open_as(1000, 1);
+	int r_bad = child_open_as(5555, 0, 0, 0, NULL), r_good = child_open_as(1000, 1, 0, 0, NULL);
 	struct zl_cam *m[4]; int opened = 0, busy = 0;
 	for (int i = 0; i < 4; i++) { int e = open_cam(&m[i]); if (!e) opened++; else if (e == -EBUSY) busy = 1; }
 	for (int i = 0; i < opened; i++) zl_cam_close(m[i]);
@@ -154,26 +175,44 @@ int main(int argc, char **argv)
 	result("ijazat: anjaan uid mana, buffer sirf padhne ke liye, max 3 apps", r_bad == EACCES && r_good == 0 && opened == 3 && busy);
 	wait_status("state off clients 0", 1000);
 
-	/* 7 baar baar band/chalu */
+	/* 7 zl-capd token: bina token mana, token se khula, rate zyada mana, revoke = turant band */
+	wait_status("zl-capd juda", 2000);
+	int t_none = child_open_as(5556, 0, 0, 0, NULL), t_rate = child_open_as(5557, 0, 1, 0, NULL);
+	pid_t tp; child_open_as(5556, 0, 1, 1, &tp);
+	ok = wait_status("state on clients 1", 3000) && status_has("client uid 5556");
+	uint64_t r0 = now_ns(); int nrev = 0;
+	zl_cap_revoke(CAPV, 5556, ZL_CAM_NODE, &nrev);
+	int st; waitpid(tp, &st, 0);
+	double rev_ms = (now_ns() - r0) / 1e6;
+	int t_rev = WIFEXITED(st) ? WEXITSTATUS(st) : 98;
+	int off2 = wait_status("state off clients 0", 1000) && status_has("revoked 1");
+	printf("    uid 5556 bina token: %s; uid 5557 (ijazat 5 Hz, camera 30): %s; token se khula: %s; revoke ke %.1f ms mein app ko pata chala: %s, camera band: %s\n",
+	       t_none == EACCES ? "mana" : "GALAT", t_rate == ERANGE ? "mana (rate)" : "GALAT", ok ? "haan" : "NAHI", rev_ms,
+	       t_rev == 0 ? "haan" : "NAHI", off2 ? "haan" : "NAHI");
+	result("zl-capd token: bina token mana, token se khula, ijazat wapas = turant band", t_none == EACCES && t_rate == ERANGE && ok && t_rev == 0 && off2);
+
+	/* 8 baar baar band/chalu */
 	int cycles = 0;
 	for (int i = 0; i < 5; i++) {
 		struct zl_cam *x; if (open_cam(&x)) break;
 		int g = 0; while (g < 3 && zl_cam_next(x, &f, 3000) == 1) { zl_cam_release(x, &f); g++; }
 		zl_cam_close(x);
-		char want[32]; snprintf(want, sizeof want, "starts %d ", 4 + i);
+		char want[32]; snprintf(want, sizeof want, "starts %d ", 5 + i);
 		if (g == 3 && wait_status("state off", 1000) && wait_status(want, 1000)) cycles++;
 	}
 	result("5 baar camera chalu/band: har baar frames aaye", cycles == 5);
 
-	/* 8 SIGTERM */
+	/* 9 SIGTERM */
 	struct zl_cam *x; open_cam(&x); zl_cam_next(x, &f, 3000);
 	kill(camd, SIGTERM);
-	int st; waitpid(camd, &st, 0);
-	int r = zl_cam_next(x, &f, 1000);
+	waitpid(camd, &st, 0);
+	int r, left = 0;                                    /* pehle bheje frames padh lo, phir band ka pata */
+	while ((r = zl_cam_next(x, &f, 1000)) == 1 && left < 10) left++;
 	zl_cam_close(x);
 	ok = WIFEXITED(st) && WEXITSTATUS(st) == 0 && access(SOCK, F_OK) && status_has("state off") && r == -ECONNRESET;
 	result("SIGTERM: saaf band, app ko pata chala, socket hata", ok);
 
+	kill(capd, SIGTERM); waitpid(capd, NULL, 0);
 	printf("%s: %d fail\n", fails ? "FAIL" : "PASS", fails);
 	return fails != 0;
 }

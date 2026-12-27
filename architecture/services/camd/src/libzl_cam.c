@@ -3,6 +3,7 @@
 #include "zl_cam.h"
 #include <errno.h>
 #include <poll.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -19,8 +20,11 @@ struct zl_cam {
 	uint8_t *map[ZL_CAM_MAX_BUFS];
 };
 
-int zl_cam_open(const char *sock, struct zl_cam **out)
+int zl_cam_open(const char *sock, struct zl_cam **out) { return zl_cam_open_token(sock, -1, out, NULL, 0); }
+
+int zl_cam_open_token(const char *sock, int token_fd, struct zl_cam **out, char *why, size_t why_cap)
 {
+	if (why && why_cap) why[0] = 0;
 	struct zl_cam *c = calloc(1, sizeof *c);
 	if (!c) return -ENOMEM;
 	for (int i = 0; i < ZL_CAM_MAX_BUFS; i++) c->bfd[i] = -1;
@@ -29,11 +33,30 @@ int zl_cam_open(const char *sock, struct zl_cam **out)
 	strncpy(sa.sun_path, sock ? sock : ZL_CAM_SOCK, sizeof sa.sun_path - 1);
 	int err = 0;
 	if (c->fd < 0 || connect(c->fd, (struct sockaddr *)&sa, sizeof sa)) { err = -errno; goto fail; }
+	{	/* OPEN + token */
+		struct zl_cam_open_msg om = { ZL_CAM_MSG_OPEN, 0 };
+		char ob[CMSG_SPACE(sizeof(int))] = {0};
+		struct iovec oi = { &om, sizeof om };
+		struct msghdr oh = { .msg_iov = &oi, .msg_iovlen = 1 };
+		if (token_fd >= 0) {
+			oh.msg_control = ob; oh.msg_controllen = sizeof ob;
+			struct cmsghdr *cm = CMSG_FIRSTHDR(&oh);
+			cm->cmsg_level = SOL_SOCKET; cm->cmsg_type = SCM_RIGHTS; cm->cmsg_len = CMSG_LEN(sizeof(int));
+			memcpy(CMSG_DATA(cm), &token_fd, sizeof(int));
+		}
+		if (sendmsg(c->fd, &oh, MSG_NOSIGNAL) != sizeof om) { err = -errno; goto fail; }
+	}
+	union { struct zl_cam_hello h; struct zl_cam_bye_msg b; } u;
 	char cb[CMSG_SPACE(sizeof(int) * ZL_CAM_MAX_BUFS)];
-	struct iovec iov = { &c->h, sizeof c->h };
+	struct iovec iov = { &u, sizeof u };
 	struct msghdr mh = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = cb, .msg_controllen = sizeof cb };
 	ssize_t n = recvmsg(c->fd, &mh, MSG_CMSG_CLOEXEC);
-	if (n >= 8 && c->h.type == ZL_CAM_MSG_BYE) { err = -(int)((uint32_t *)&c->h)[1]; goto fail; }
+	if (n >= 8 && u.b.type == ZL_CAM_MSG_BYE) {
+		err = -(int)u.b.err;
+		if (why && why_cap && n == sizeof u.b) snprintf(why, why_cap, "%.*s", (int)sizeof u.b.why, u.b.why);
+		goto fail;
+	}
+	memcpy(&c->h, &u.h, sizeof c->h);
 	if (n != sizeof c->h || c->h.type != ZL_CAM_MSG_HELLO || c->h.nbuf > ZL_CAM_MAX_BUFS) { err = n < 0 ? -errno : -EPROTO; goto fail; }
 	struct cmsghdr *cm = CMSG_FIRSTHDR(&mh);
 	if (!cm || cm->cmsg_type != SCM_RIGHTS || cm->cmsg_len != CMSG_LEN(sizeof(int) * c->h.nbuf)) { err = -EPROTO; goto fail; }
@@ -59,10 +82,12 @@ int zl_cam_next(struct zl_cam *c, struct zl_cam_frame *f, int timeout_ms)
 	struct pollfd p = { c->fd, POLLIN, 0 };
 	int r = poll(&p, 1, timeout_ms);
 	if (r <= 0) return r < 0 ? -errno : 0;
-	struct zl_cam_frame_msg m;
-	ssize_t n = recv(c->fd, &m, sizeof m, 0);
+	union { struct zl_cam_frame_msg f; struct zl_cam_bye_msg b; } u;
+	ssize_t n = recv(c->fd, &u, sizeof u, 0);
 	if (n == 0) return -ECONNRESET;
 	if (n < 0) return -errno;
+	if (n >= 8 && u.b.type == ZL_CAM_MSG_BYE) return -(int)u.b.err;
+	struct zl_cam_frame_msg m = u.f;
 	if (n != sizeof m || m.type != ZL_CAM_MSG_FRAME || m.index >= c->h.nbuf) return -EPROTO;
 	struct dma_buf_sync s = { DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ };
 	ioctl(c->bfd[m.index], DMA_BUF_IOCTL_SYNC, &s);

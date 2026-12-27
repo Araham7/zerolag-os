@@ -6,7 +6,7 @@ zl-capd tay karta hai ki kaunsi app mic, camera, location jaise node khol sakti 
 sequenceDiagram
     participant A as app (uid 1000)
     participant C as zl-capd
-    participant B as broker (zl-ring server, aage zl-hwd)
+    participant B as broker (zl-hwd, zl-camd)
     A->>C: CAP_REQ "/hw/mic" (cap.sock)
     Note over C: SO_PEERCRED uid; caps.conf mein grant? (user ne haan bola)
     C-->>A: CAP_GRANT + token fd (socketpair ka app wala end)

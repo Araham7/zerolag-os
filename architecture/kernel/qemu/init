@@ -466,9 +466,9 @@ fi
 if [ "$TEST" = camera ]; then
   echo "===== zl.test=camera: zl-camd (V4L2 -> dmabuf) ====="
   for v in /sys/class/video4linux/video*; do [ -e "$v" ] && echo "-- $(basename $v): $(cat $v/name)"; done
-  zl-cam-test /usr/bin/zl-camd; echo "(exit $?)"
+  zl-cam-test /usr/bin/zl-camd /usr/bin/zl-capd; echo "(exit $?)"
   echo; echo "-- photo aur naap (alag zl-camd):"
-  zl-camd >/tmp/camd.log 2>&1 & CP=$!; sleep 1
+  zl-camd >/tmp/camd.log 2>&1 & CP=$!; sleep 1   # root: token nahi chahiye
   zl-cam bench 90
   zl-cam grab /tmp/frame.ppm 30 && zl-cam && { echo "ZL-FRAME-BEGIN"; base64 /tmp/frame.ppm; echo "ZL-FRAME-END"; }
   kill $CP; wait $CP 2>/dev/null

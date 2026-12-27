@@ -1,6 +1,7 @@
 /* zl-camd: V4L2 capture -> dmabuf, bina copy kai apps tak. Niyam: include/zl_cam.h */
 #define _GNU_SOURCE
 #include "zl_cam.h"
+#include "zl_cap.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -18,7 +19,7 @@
 
 #define MAX_CLIENTS ((ZL_CAM_MAX_BUFS - 2) / ZL_CAM_MAX_HELD)   /* 3: driver ke paas hamesha 2 buffer */
 
-struct client { int fd; uid_t uid; pid_t pid; uint32_t held; uint64_t frames, skipped; };
+struct client { int fd, active, token; uid_t uid; pid_t pid; uint32_t held; uint64_t frames, skipped, since; };
 struct buf { int dmafd; int refs; int queued; uint64_t seq; };
 
 static volatile sig_atomic_t stop_flag;
@@ -36,6 +37,9 @@ struct camd {
 	uint64_t frames, dropped_none, starts;
 	uint64_t win_t0, win_n; double fps;
 	uint64_t last_status;
+	const char *cap_sock, *node;
+	struct zl_cap_verifier *ver; uint64_t ver_retry;
+	uint64_t denied, revoked;
 };
 
 static int open_device(struct camd *d, const char *want)
@@ -113,7 +117,7 @@ static void stream(struct camd *d, int on)
 	}
 }
 
-static int nclients(struct camd *d) { int n = 0; for (int i = 0; i < MAX_CLIENTS; i++) n += d->c[i].fd >= 0; return n; }
+static int nclients(struct camd *d) { int n = 0; for (int i = 0; i < MAX_CLIENTS; i++) n += d->c[i].fd >= 0 && d->c[i].active; return n; }
 
 static void unhold(struct camd *d, struct client *c, uint32_t i)
 {
@@ -125,22 +129,31 @@ static void unhold(struct camd *d, struct client *c, uint32_t i)
 static void drop_client(struct camd *d, struct client *c)
 {
 	for (uint32_t i = 0; i < d->hello.nbuf; i++) unhold(d, c, i);
-	close(c->fd); c->fd = -1; c->held = 0;
+	close(c->fd); c->fd = -1; c->held = 0; c->active = 0;
 	if (!nclients(d)) stream(d, 0);
 }
 
-static int allowed(struct camd *d, uid_t u)
+static int system_uid(struct camd *d, uid_t u)          /* bina token: root, khud, --allow-uids */
 {
 	if (u == 0 || u == getuid()) return 1;
 	for (int i = 0; i < d->nallow; i++) if (d->allow[i] == u) return 1;
 	return 0;
 }
 
-static void bye(int fd, int err)
+static void bye(int fd, int err, const char *why)
 {
-	uint32_t m[2] = { ZL_CAM_MSG_BYE, (uint32_t)err };
-	send(fd, m, sizeof m, MSG_NOSIGNAL | MSG_DONTWAIT);
+	struct zl_cam_bye_msg m = { ZL_CAM_MSG_BYE, (uint32_t)err, "" };
+	snprintf(m.why, sizeof m.why, "%s", why ? why : "");
+	send(fd, &m, sizeof m, MSG_NOSIGNAL | MSG_DONTWAIT);
 	close(fd);
+}
+
+static struct zl_cap_verifier *verifier(struct camd *d)
+{
+	if (!d->ver && now_ns() >= d->ver_retry) {
+		if (zl_cap_verifier_connect(d->cap_sock, &d->ver)) { d->ver = NULL; d->ver_retry = now_ns() + 500000000ull; }
+	}
+	return d->ver;
 }
 
 static void accept_one(struct camd *d)
@@ -149,11 +162,48 @@ static void accept_one(struct camd *d)
 	if (fd < 0) return;
 	struct ucred cr; socklen_t l = sizeof cr;
 	if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &l)) { close(fd); return; }
-	if (!allowed(d, cr.uid)) { fprintf(stderr, "zl-camd: uid %u ko camera ki ijazat nahi\n", cr.uid); bye(fd, EACCES); return; }
 	struct client *c = NULL;
 	for (int i = 0; i < MAX_CLIENTS; i++) if (d->c[i].fd < 0) { c = &d->c[i]; break; }
-	if (!c) { bye(fd, EBUSY); return; }
-	/* HELLO + saare dmabuf fds (sirf padhne wale) */
+	if (!c) { bye(fd, EBUSY, "camera pe pehle se 3 apps"); return; }
+	*c = (struct client){ .fd = fd, .uid = cr.uid, .pid = cr.pid, .since = now_ns() };   /* OPEN ka intezaar */
+}
+
+/* app ka pehla sandesh: OPEN (+ token). Ijazat jaancho, phir HELLO + saare dmabuf fds (sirf padhne wale) */
+static void on_open(struct camd *d, struct client *c)
+{
+	struct zl_cam_open_msg om; int tok = -1;
+	char ob[CMSG_SPACE(sizeof(int) * 4)];
+	struct iovec oi = { &om, sizeof om };
+	struct msghdr oh = { .msg_iov = &oi, .msg_iovlen = 1, .msg_control = ob, .msg_controllen = sizeof ob };
+	ssize_t n = recvmsg(c->fd, &oh, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+	if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
+	for (struct cmsghdr *cm = CMSG_FIRSTHDR(&oh); n > 0 && cm; cm = CMSG_NXTHDR(&oh, cm))
+		if (cm->cmsg_type == SCM_RIGHTS) {
+			int *f = (int *)CMSG_DATA(cm), k = (cm->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+			for (int i = 0; i < k; i++) { if (tok < 0) tok = f[i]; else close(f[i]); }
+		}
+	int fd = c->fd;
+	if (n != sizeof om || om.type != ZL_CAM_MSG_OPEN) { if (tok >= 0) close(tok); close(fd); c->fd = -1; return; }
+	char why[96] = "";
+	int err = 0;
+	if (!system_uid(d, c->uid)) {
+		struct zl_cap_verifier *v = verifier(d);
+		uint32_t rate = d->hello.fps_den ? (d->hello.fps_num + d->hello.fps_den - 1) / d->hello.fps_den : 30;
+		if (tok < 0) { err = EACCES; snprintf(why, sizeof why, "%s ke liye zl-capd token chahiye", d->node); }
+		else if (!v) { err = EACCES; snprintf(why, sizeof why, "zl-capd se baat nahi, camera band"); }
+		else {
+			int e = zl_cap_verify(v, tok, c->uid, d->node, ZL_CAP_READ | ZL_CAP_STREAM, rate, NULL, why, sizeof why);
+			if (e == -ECONNRESET) { zl_cap_verifier_close(d->ver); d->ver = NULL; }
+			if (e) { err = e == -ERANGE ? ERANGE : e == -EKEYEXPIRED ? EKEYEXPIRED : e == -EKEYREVOKED ? EKEYREVOKED : EACCES;
+			         if (!why[0]) snprintf(why, sizeof why, "token sahi nahi"); }
+		}
+		c->token = 1;
+	}
+	if (tok >= 0) close(tok);
+	if (err) {
+		fprintf(stderr, "zl-camd: uid %u pid %d ko camera nahi: %s\n", c->uid, c->pid, why);
+		d->denied++; c->fd = -1; bye(fd, err, why); return;
+	}
 	struct zl_cam_hello h = d->hello; h.type = ZL_CAM_MSG_HELLO;
 	char cb[CMSG_SPACE(sizeof(int) * ZL_CAM_MAX_BUFS)] = {0};
 	struct iovec iov = { &h, sizeof h };
@@ -161,9 +211,25 @@ static void accept_one(struct camd *d)
 	struct cmsghdr *cm = CMSG_FIRSTHDR(&mh);
 	cm->cmsg_level = SOL_SOCKET; cm->cmsg_type = SCM_RIGHTS; cm->cmsg_len = CMSG_LEN(sizeof(int) * h.nbuf);
 	for (uint32_t i = 0; i < h.nbuf; i++) ((int *)CMSG_DATA(cm))[i] = d->b[i].dmafd;
-	if (sendmsg(fd, &mh, MSG_NOSIGNAL) < 0) { close(fd); return; }
-	*c = (struct client){ .fd = fd, .uid = cr.uid, .pid = cr.pid };
+	if (sendmsg(fd, &mh, MSG_NOSIGNAL) < 0) { close(fd); c->fd = -1; return; }
+	c->active = 1;
 	stream(d, 1);
+}
+
+static void on_revokes(struct camd *d)
+{
+	uid_t uid; char node[128]; int r;
+	while (d->ver && (r = zl_cap_verifier_next_revoke(d->ver, &uid, node, sizeof node)) == 1) {
+		if (node[0] && strcmp(node, d->node)) continue;
+		for (int i = 0; i < MAX_CLIENTS; i++) {
+			struct client *c = &d->c[i];
+			if (c->fd < 0 || !c->active || !c->token || c->uid != uid) continue;
+			fprintf(stderr, "zl-camd: uid %u pid %d ki camera ijazat wapas, band\n", c->uid, c->pid);
+			bye(dup(c->fd), EKEYREVOKED, "user ne camera ki ijazat wapas li");
+			drop_client(d, c); d->revoked++;
+		}
+	}
+	if (d->ver && r < 0) { zl_cap_verifier_close(d->ver); d->ver = NULL; d->ver_retry = now_ns() + 500000000ull; }
 }
 
 static void on_frame(struct camd *d)
@@ -176,7 +242,7 @@ static void on_frame(struct camd *d)
 			vb.timestamp.tv_sec * 1000000000ull + vb.timestamp.tv_usec * 1000ull, now_ns() };
 		for (int k = 0; k < MAX_CLIENTS; k++) {
 			struct client *c = &d->c[k];
-			if (c->fd < 0) continue;
+			if (c->fd < 0 || !c->active) continue;
 			if (__builtin_popcount(c->held) >= ZL_CAM_MAX_HELD) { c->skipped++; continue; }   /* dheema app: skip */
 			if (send(c->fd, &m, sizeof m, MSG_NOSIGNAL | MSG_DONTWAIT) != sizeof m) { c->skipped++; continue; }
 			c->held |= 1u << i; d->b[i].refs++; c->frames++;
@@ -190,6 +256,7 @@ static void on_frame(struct camd *d)
 
 static void on_client(struct camd *d, struct client *c)
 {
+	if (!c->active) { on_open(d, c); return; }
 	struct zl_cam_rel_msg m;
 	for (;;) {
 		ssize_t n = recv(c->fd, &m, sizeof m, MSG_DONTWAIT);
@@ -211,8 +278,10 @@ static void write_status(struct camd *d)
 	        h->stride, h->size, h->fps_num, h->fps_den, h->nbuf);
 	fprintf(f, "frames %llu fps_now %.1f starts %llu unused %llu\n", (unsigned long long)d->frames, d->fps,
 	        (unsigned long long)d->starts, (unsigned long long)d->dropped_none);
-	for (int i = 0; i < MAX_CLIENTS; i++) if (d->c[i].fd >= 0)
-		fprintf(f, "client uid %u pid %d frames %llu skipped %llu held %d\n", d->c[i].uid, d->c[i].pid,
+	fprintf(f, "node %s zl-capd %s denied %llu revoked %llu\n", d->node, d->ver ? "juda" : "nahi",
+	        (unsigned long long)d->denied, (unsigned long long)d->revoked);
+	for (int i = 0; i < MAX_CLIENTS; i++) if (d->c[i].fd >= 0 && d->c[i].active)
+		fprintf(f, "client uid %u pid %d %s frames %llu skipped %llu held %d\n", d->c[i].uid, d->c[i].pid, d->c[i].token ? "token" : "system",
 		        (unsigned long long)d->c[i].frames, (unsigned long long)d->c[i].skipped, __builtin_popcount(d->c[i].held));
 	fclose(f); rename(tmp, d->status);
 }
@@ -220,12 +289,14 @@ static void write_status(struct camd *d)
 static void usage(void)
 {
 	fprintf(stderr, "zl-camd [--dev /dev/videoN] [--size 640x360] [--fourcc YUYV] [--fps 30] [--buffers 8]\n"
-	                "        [--allow-uids 1000,1001] [--sock %s] [--status %s]\n", ZL_CAM_SOCK, ZL_CAM_STATUS);
+	                "        [--allow-uids 1000,1001 (bina token)] [--node %s] [--cap-verify-sock %s]\n"
+	                "        [--sock %s] [--status %s]\n", ZL_CAM_NODE, ZL_CAP_VERIFY_SOCK, ZL_CAM_SOCK, ZL_CAM_STATUS);
 }
 
 int zl_camd_main(int argc, char **argv)
 {
-	struct camd d = { .vfd = -1, .lfd = -1, .sock = ZL_CAM_SOCK, .status = ZL_CAM_STATUS };
+	struct camd d = { .vfd = -1, .lfd = -1, .sock = ZL_CAM_SOCK, .status = ZL_CAM_STATUS,
+	                 .cap_sock = ZL_CAP_VERIFY_SOCK, .node = ZL_CAM_NODE };
 	for (int i = 0; i < MAX_CLIENTS; i++) d.c[i].fd = -1;
 	const char *want = NULL; uint32_t w = 640, h = 360, fps = 30, fourcc = V4L2_PIX_FMT_YUYV; int nbuf = ZL_CAM_MAX_BUFS;
 	for (int i = 1; i < argc; i++) {
@@ -241,6 +312,8 @@ int zl_camd_main(int argc, char **argv)
 			free(s);
 		}
 		else if (!strcmp(a, "--sock") && v) d.sock = argv[++i];
+		else if (!strcmp(a, "--node") && v) d.node = argv[++i];
+		else if (!strcmp(a, "--cap-verify-sock") && v) d.cap_sock = argv[++i];
 		else if (!strcmp(a, "--status") && v) d.status = argv[++i];
 		else { usage(); return 2; }
 	}
@@ -260,19 +333,25 @@ int zl_camd_main(int argc, char **argv)
 	write_status(&d);
 
 	while (!stop_flag) {
-		struct pollfd p[2 + MAX_CLIENTS]; struct client *who[2 + MAX_CLIENTS]; int n = 0;
+		struct pollfd p[3 + MAX_CLIENTS]; struct client *who[3 + MAX_CLIENTS]; int n = 0;
+		verifier(&d);
 		p[n++] = (struct pollfd){ d.lfd, POLLIN, 0 };
-		if (d.streaming) p[n++] = (struct pollfd){ d.vfd, POLLIN, 0 };
+		int vi = -1, ri = -1;
+		if (d.streaming) { vi = n; p[n++] = (struct pollfd){ d.vfd, POLLIN, 0 }; }
+		if (d.ver) { ri = n; p[n++] = (struct pollfd){ zl_cap_verifier_fd(d.ver), POLLIN, 0 }; }
 		int first = n;
 		for (int i = 0; i < MAX_CLIENTS; i++) if (d.c[i].fd >= 0) { who[n] = &d.c[i]; p[n++] = (struct pollfd){ d.c[i].fd, POLLIN, 0 }; }
 		int r = poll(p, n, 200);
 		if (r < 0 && errno != EINTR) break;
 		if (r > 0) {
 			if (p[0].revents) accept_one(&d);
-			if (first == 2 && p[1].revents & POLLIN) on_frame(&d);
+			if (vi >= 0 && p[vi].revents & POLLIN) on_frame(&d);
+			if (ri >= 0 && p[ri].revents) on_revokes(&d);
 			for (int i = first; i < n; i++) if (p[i].revents && who[i]->fd == p[i].fd) on_client(&d, who[i]);
 		}
 		uint64_t t = now_ns();
+		for (int i = 0; i < MAX_CLIENTS; i++)                      /* OPEN 1 s mein nahi aaya: band */
+			if (d.c[i].fd >= 0 && !d.c[i].active && t - d.c[i].since > 1000000000ull) { close(d.c[i].fd); d.c[i].fd = -1; }
 		if (t - d.last_status > 200000000ull) { write_status(&d); d.last_status = t; }
 	}
 	for (int i = 0; i < MAX_CLIENTS; i++) if (d.c[i].fd >= 0) drop_client(&d, &d.c[i]);
