@@ -72,6 +72,8 @@ sequenceDiagram
     Note over CAP,App: user ijazat waapas le: zl-cap revoke -> zl-hwd -> EVENT REVOKED (3 ms)
 ```
 
+**Producer bhi RT kaam hai:** sensor ka producer thread normal priority pe ho to consumer (zl-audiod, zl-sensord) kitne bhi RT hon, der producer se aati hai. QEMU mein mic producer ko zl-audiod ke CPU pe `fifo = 85` dene se xruns ~5x kam aur mic -> speaker max 98.9 ms se 9 ms hua ([result](../kernel/qemu/results/2026-12-27-rt-producers.md)). RT boards pe `cpu` aur `fifo` bharo.
+
 ## Timestamps
 
 `ts_ns` us pal ka hai jab sample "hardware" pe bana (sim mein: producer ka tay kiya hua pal, `CLOCK_MONOTONIC`), app ke padhne ka nahi. Isliye `zl-hw stream` ka "ts jitter" sim pe 0 aata hai; asli number **sample se app tak latency** hai (pop ke pal se `ts_ns` ka farak). Producer ek poora period chook jaaye to halat file mein `LATE` badhta hai.

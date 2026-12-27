@@ -1,4 +1,8 @@
 # hwmap.toml: sim board (PC / QEMU). Saare nodes "sim" backend pe: nakli par sahi rate aur sahi format.
+# RT CPUs wale system pe producers ko unke consumer ke RT CPU pe chalao (QEMU mein CPU 2-3):
+#   /hw/mic/0: cpu = 3, fifo = 85 (zl-audiod ke saath, ek priority upar); /hw/gyro, /hw/accel: cpu = 2, fifo = 75.
+#   Isse QEMU mein audio xruns ~5x kam aur mic -> speaker max 98.9 ms se 9 ms hua
+#   (kernel/qemu/results/2026-12-27-rt-producers.md). Yahan nahi likha kyunki PC pe CPU numbers alag hain.
 # Asli phone ka hwmap.toml isi jaisa hoga, bas subsystem = "iio" / "alsa" / "gpiod" aur match = {...}.
 # Format: architecture/hwd/README.md
 

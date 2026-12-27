@@ -292,6 +292,18 @@ if [ "$TEST" = ring ]; then
   zl-log show --level W -n 6
   echo "-- kul lines: $(zl-log show | wc -l), xrun lines: $(zl-log show | grep -c xrun)"
   kill $P0; wait $P0 2>/dev/null; echo "(daemons band)"
+  echo; echo "===== [1l/3] wahi stack, par zl-hwd ke producers RT CPUs pe: mic CPU $B FIFO 85 (zl-audiod ke saath), gyro/accel CPU $A FIFO 75 ====="
+  awk -v A="$A" -v B="$B" '{print} /^\[node."\/hw\/mic\/0"\]/{print "cpu = " B; print "fifo = 85"} /^\[node."\/hw\/(gyro|accel)"\]/{print "cpu = " A; print "fifo = 75"}' /etc/zl/hwmap.toml > /tmp/hwmap-rt.toml
+  grep -A1 -E 'mic/0|gyro|accel' /tmp/hwmap-rt.toml | grep -E 'node|cpu' | tr '\n' ' '; echo
+  rm -rf /tmp/tr2; mkdir -p /tmp/tr2
+  zl-capd --config /tmp/caps.conf 2>/dev/null & Q1=$!; sleep 0.5
+  ZL_TRACE_DIR=/tmp/tr2 zl-hwd --no-mlock --map /tmp/hwmap-rt.toml 2>/dev/null & Q2=$!; sleep 1
+  ZL_TRACE_DIR=/tmp/tr2 zl-sensord --no-mlock --cpu "$A" --fifo 70 2>/dev/null & Q3=$!
+  ZL_TRACE_DIR=/tmp/tr2 zl-audiod --no-mlock --cpu "$B" --fifo 80 --prefill 4 2>/dev/null & Q4=$!
+  sleep 5
+  echo "-- zl-audiod halat (5 s):"; grep -E '^(played|xruns|latency_us|wake_us)' /run/zl/audio
+  kill $Q4 $Q3 $Q2 $Q1 2>/dev/null; wait $Q4 $Q3 $Q2 $Q1 2>/dev/null
+  zl-trace stats /tmp/tr2 | grep -E 'PROCESS|sample|period|xrun'
   echo; echo "===== [1j/3] zl-log-test: libzl-log (speed, bhara ring, threads), zl-logd ====="
   zl-log-test 2>/dev/null; echo "(exit $?)"
   echo; echo "===== [1k/3] zl-trace-test: libzl-trace, export, kernel ftrace record ====="

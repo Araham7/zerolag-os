@@ -87,6 +87,7 @@ Har phase ke aakhir mein ek gate hai, jo pass hue bina aage nahi badhna. Phase 0
 | `zl-ctl latency`: poore system ki latency ek jagah (sensors, fusion, audio, admission, services) | ho gaya (PC + QEMU arm64): poora stack saath chala ke 8/8 checks; QEMU pe TCG ki der aur xruns `!!` se dikhe, zl-init ke overrun/watchdog bhi | [result](architecture/kernel/qemu/results/2026-12-27-zl-ctl-latency.md) |
 | `zl-log`: RT-safe logging (libzl-log, zl-logd, zl-log CLI) | ho gaya (PC + QEMU arm64): 6/6 tests; call ~150 ns, bhara ring pe RT thread nahi rukta aur chhoote logs gine jaate; zl-audiod/zl-sensord isi se log karte | [result](architecture/kernel/qemu/results/2026-12-27-zl-log.md) |
 | `zl-trace`: kernel (sched, IRQ) + daemons ke events ek timeline pe, Perfetto JSON, stats | ho gaya (PC + QEMU arm64): 7/7 tests; kernel aur userspace ek ghadi (mono) pe; QEMU trace ne dikhaya ki audio xruns zl-hwd ke mic producer ki der se hain | [result](architecture/kernel/qemu/results/2026-12-27-zl-trace.md) |
+| zl-hwd producers RT CPU pe (zl-trace se mili wajah ka sudhaar) | ho gaya (QEMU arm64): audio xruns ~5x kam, mic -> speaker max 98.9 ms se 9 ms, sample p99 3.6 ms se 0.3 ms | [result](architecture/kernel/qemu/results/2026-12-27-rt-producers.md) |
 | app playback + mixer, contract renegotiation, asli backends (gpiod, iio, alsa) | design ho gaya, code baaki | [`docs/architecture.md`](docs/architecture.md) |
 
 QEMU TCG ke latency number emulator ke hain, kernel ke nahi: TCG se sirf ye pakka hota hai ki config aur boot line sahi kaam karti hai.
